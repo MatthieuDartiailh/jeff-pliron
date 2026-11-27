@@ -145,10 +145,22 @@ fn example_module_round_trips_through_pliron_dialect() {
     ensure_example_file(path).expect("example JEFF file should be available");
 
     let bytes = fs::read(path).expect("example JEFF file should be available");
-    let _ = bytes;
+    let from_bytes =
+        jeff_pliron::deserialize_from_bytes(&bytes).expect("module should deserialize from bytes");
+    from_bytes
+        .validate()
+        .expect("imported example should have valid JEFF cross-references");
+    assert!(
+        from_bytes
+            .functions
+            .iter()
+            .all(|function| function.kind.is_some()),
+        "imported functions should preserve declaration/definition kind"
+    );
 
     let lowered =
         jeff_pliron::deserialize_from_file(path).expect("module should deserialize from file");
+    assert_eq!(from_bytes, lowered, "file and byte import should agree");
     assert!(
         !lowered.functions.is_empty(),
         "module should contain at least one function"

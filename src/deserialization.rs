@@ -12,7 +12,7 @@ use jeff::types::Type as UpstreamType;
 use jeff::{Jeff, reader::ReadJeff};
 
 use crate::{
-    attributes::GateMetadata,
+    attributes::{GateMetadata, JeffMeta, JeffMetaPayload, JeffMetaValue},
     error::{JeffPlironError, JeffResult},
     ops::{
         JeffFloatArrayConstant, JeffFloatConstant, JeffFunction, JeffFunctionKind,
@@ -167,9 +167,26 @@ pub fn deserialize_jeff_module(module: &JeffModule) -> JeffResult<JeffModule> {
 
 pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
     let bytes = fs::read(path)?;
-    let jeff = Jeff::read(bytes.as_slice())?;
+    deserialize_from_bytes(&bytes)
+}
+
+pub fn deserialize_from_bytes(bytes: &[u8]) -> JeffResult<JeffModule> {
+    let jeff = Jeff::read(bytes)?;
     let module = jeff.module();
-    deserialize_module_from_upstream(&module)
+    let mut converted = deserialize_module_from_upstream(&module)?;
+
+    let mut slice = bytes;
+    let message = capnp::serialize::read_message_from_flat_slice(
+        &mut slice,
+        capnp::message::ReaderOptions::new(),
+    )
+    .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
+    let raw = message
+        .get_root::<jeff::jeff_capnp::module::Reader<'_>>()
+        .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
+    enrich_module_metadata(raw, &mut converted)?;
+
+    converted.validate().map(|_| converted)
 }
 
 fn deserialize_upstream_value_like<V>(value: &V) -> JeffResult<JeffValue>
@@ -623,28 +640,32 @@ fn deserialize_upstream_function(function: &UpstreamFunction<'_>) -> JeffResult<
     match function {
         UpstreamFunction::Declaration(decl) => {
             kind = JeffFunctionKind::Declaration;
-            for value in decl.input_types() {
+            for (index, value) in decl.input_types().enumerate() {
                 let value =
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
-                arguments.push(deserialize_upstream_function_io(value)?);
+                let mut value = deserialize_upstream_function_io(value)?;
+                value.index = Some(index);
+                arguments.push(value);
             }
-            for value in decl.output_types() {
+            for (index, value) in decl.output_types().enumerate() {
                 let value =
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
-                results.push(deserialize_upstream_function_io(value)?);
+                let mut value = deserialize_upstream_function_io(value)?;
+                value.index = Some(arguments.len() + index);
+                results.push(value);
             }
         }
         UpstreamFunction::Definition(def) => {
             kind = JeffFunctionKind::Definition;
-            for value in def.input_types() {
+            for value in def.body().sources() {
                 let value =
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
-                arguments.push(deserialize_upstream_function_io(value)?);
+                arguments.push(deserialize_upstream_value_like(&value)?);
             }
-            for value in def.output_types() {
+            for value in def.body().targets() {
                 let value =
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
-                results.push(deserialize_upstream_function_io(value)?);
+                results.push(deserialize_upstream_value_like(&value)?);
             }
             for (id, value) in def.values().iter() {
                 let mut value = deserialize_upstream_value_like(&value)?;
@@ -701,6 +722,257 @@ fn deserialize_upstream_region(region: &UpstreamRegion<'_>) -> JeffResult<JeffRe
         metadata,
         metadata_payload,
     })
+}
+
+fn raw_metadata(
+    strings: capnp::text_list::Reader<'_>,
+    entries: capnp::struct_list::Reader<'_, jeff::jeff_capnp::meta::Owned>,
+) -> JeffResult<(Vec<JeffMeta>, Vec<JeffMetaPayload>)> {
+    let mut metadata = Vec::new();
+    let mut payload = Vec::new();
+
+    for entry in entries.iter() {
+        let name_idx = entry.get_name();
+        let name = strings
+            .get(name_idx as u32)
+            .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?
+            .to_str()
+            .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?
+            .to_string();
+
+        let pointer = entry.get_value();
+        let value = if pointer.is_null() {
+            JeffMetaValue::Null
+        } else if let Ok(text) = pointer.get_as::<capnp::text::Reader>() {
+            match text.to_str() {
+                Ok(value) => JeffMetaValue::Text(value.to_string()),
+                Err(error) => JeffMetaValue::Unsupported(format!(
+                    "JEFF metadata text payload is not valid UTF-8: {error}"
+                )),
+            }
+        } else if let Ok(data) = pointer.get_as::<capnp::data::Reader>() {
+            JeffMetaValue::Bytes(data.to_vec())
+        } else {
+            match pointer.target_size() {
+                Ok(size) => JeffMetaValue::Unsupported(format!(
+                    "unsupported JEFF metadata payload ({} words)",
+                    size.word_count
+                )),
+                Err(error) => JeffMetaValue::Unsupported(format!(
+                    "JEFF metadata payload could not be inspected: {error}"
+                )),
+            }
+        };
+
+        payload.push(JeffMetaPayload {
+            name: name.clone(),
+            value: value.clone(),
+        });
+        metadata.push(JeffMeta {
+            name,
+            value: match value {
+                JeffMetaValue::Text(value) => value,
+                JeffMetaValue::Bytes(bytes) => format!("{bytes:?}"),
+                JeffMetaValue::Bool(value) => value.to_string(),
+                JeffMetaValue::I64(value) => value.to_string(),
+                JeffMetaValue::U64(value) => value.to_string(),
+                JeffMetaValue::F32(value) => format!("{value:#010x}"),
+                JeffMetaValue::F64(value) => format!("{value:#018x}"),
+                JeffMetaValue::Null => "null".to_string(),
+                JeffMetaValue::Unsupported(value) => value,
+            },
+        });
+    }
+
+    Ok((metadata, payload))
+}
+
+fn raw_value_metadata(
+    strings: capnp::text_list::Reader<'_>,
+    value: jeff::jeff_capnp::value::Reader<'_>,
+) -> JeffResult<(Vec<JeffMeta>, Vec<JeffMetaPayload>)> {
+    raw_metadata(strings, value.get_metadata()?)
+        .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))
+}
+
+fn enrich_region_metadata(
+    strings: capnp::text_list::Reader<'_>,
+    raw_region: jeff::jeff_capnp::region::Reader<'_>,
+    raw_values: Option<capnp::struct_list::Reader<'_, jeff::jeff_capnp::value::Owned>>,
+    region: &mut JeffRegion,
+) -> JeffResult<()> {
+    let (metadata, payload) = raw_metadata(strings, raw_region.get_metadata()?)?;
+    region.metadata = metadata;
+    region.metadata_payload = payload;
+
+    let raw_ops = raw_region.get_operations()?;
+    for (index, raw_op) in raw_ops.iter().enumerate() {
+        let Some(op) = region.ops.get_mut(index) else {
+            break;
+        };
+        let (metadata, payload) = raw_metadata(strings, raw_op.get_metadata()?)?;
+        op.metadata = metadata;
+        op.metadata_payload = payload;
+
+        if let Some(raw_values) = raw_values {
+            let input_ids = raw_op.get_inputs()?;
+            for (position, value_id) in input_ids.iter().enumerate() {
+                if let Some(raw_value) = raw_values.try_get(value_id) {
+                    let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                    if let Some(value) = op.inputs.get_mut(position) {
+                        value.metadata = metadata;
+                        value.metadata_payload = payload;
+                    }
+                }
+            }
+            let output_ids = raw_op.get_outputs()?;
+            for (position, value_id) in output_ids.iter().enumerate() {
+                if let Some(raw_value) = raw_values.try_get(value_id) {
+                    let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                    if let Some(value) = op.outputs.get_mut(position) {
+                        value.metadata = metadata;
+                        value.metadata_payload = payload;
+                    }
+                }
+            }
+        }
+
+        enrich_nested_region_metadata(strings, raw_op, raw_values, op)?;
+    }
+
+    Ok(())
+}
+
+fn enrich_nested_region_metadata(
+    strings: capnp::text_list::Reader<'_>,
+    raw_op: jeff::jeff_capnp::op::Reader<'_>,
+    raw_values: Option<capnp::struct_list::Reader<'_, jeff::jeff_capnp::value::Owned>>,
+    op: &mut JeffOp,
+) -> JeffResult<()> {
+    let instruction = raw_op.get_instruction();
+    let scf = match instruction.which() {
+        Ok(jeff::jeff_capnp::op::instruction::Which::Scf(scf)) => scf,
+        Ok(_) | Err(_) => return Ok(()),
+    };
+    match scf?.which() {
+        Ok(jeff::jeff_capnp::scf_op::Which::Switch(switch)) => {
+            if let JeffOpPayload::Switch {
+                branches,
+                default_branch,
+            } = &mut op.payload
+            {
+                let raw_branches = switch.get_branches()?;
+                for (index, raw_branch) in raw_branches.iter().enumerate() {
+                    if let Some(branch) = branches.get_mut(index) {
+                        enrich_region_metadata(strings, raw_branch, raw_values, branch)?;
+                    }
+                }
+                if let Ok(raw_default) = switch.get_default()
+                    && let Some(default) = default_branch.as_mut()
+                {
+                    enrich_region_metadata(strings, raw_default, raw_values, default)?;
+                }
+            }
+        }
+        Ok(jeff::jeff_capnp::scf_op::Which::For(raw_region)) => {
+            let raw_region = raw_region
+                .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
+            if let JeffOpPayload::For { region } = &mut op.payload {
+                enrich_region_metadata(strings, raw_region, raw_values, region)?;
+            }
+        }
+        Ok(jeff::jeff_capnp::scf_op::Which::While(while_op)) => {
+            if let JeffOpPayload::While { before, after } = &mut op.payload {
+                enrich_region_metadata(strings, while_op.get_before()?, raw_values, before)?;
+                enrich_region_metadata(strings, while_op.get_after()?, raw_values, after)?;
+            }
+        }
+        Err(error) => {
+            return Err(JeffPlironError::DeserializationFailed(error.to_string()));
+        }
+    }
+
+    Ok(())
+}
+
+fn enrich_module_metadata(
+    raw: jeff::jeff_capnp::module::Reader<'_>,
+    converted: &mut JeffModule,
+) -> JeffResult<()> {
+    let strings = raw.get_strings()?;
+    let (metadata, payload) = raw_metadata(strings, raw.get_metadata()?)?;
+    converted.metadata = metadata;
+    converted.metadata_payload = payload;
+
+    let raw_functions = raw.get_functions()?;
+    for (function_index, raw_function) in raw_functions.iter().enumerate() {
+        let Some(function) = converted.functions.get_mut(function_index) else {
+            break;
+        };
+        let (metadata, payload) = raw_metadata(strings, raw_function.get_metadata()?)?;
+        function.metadata = metadata;
+        function.metadata_payload = payload;
+
+        match raw_function.which() {
+            Ok(jeff::jeff_capnp::function::Definition(definition)) => {
+                let raw_values = definition.get_values()?;
+                for (value_index, raw_value) in raw_values.iter().enumerate() {
+                    let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                    if let Some(value) = function.values.entries.get_mut(value_index) {
+                        value.metadata = metadata;
+                        value.metadata_payload = payload;
+                    }
+                }
+                let raw_body = definition.get_body()?;
+                let raw_sources = raw_body.get_sources()?;
+                for (position, value_id) in raw_sources.iter().enumerate() {
+                    if let Some(raw_value) = raw_values.try_get(value_id) {
+                        let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                        if let Some(argument) = function.arguments.get_mut(position) {
+                            argument.metadata = metadata;
+                            argument.metadata_payload = payload;
+                        }
+                    }
+                }
+                let raw_targets = raw_body.get_targets()?;
+                for (position, value_id) in raw_targets.iter().enumerate() {
+                    if let Some(raw_value) = raw_values.try_get(value_id) {
+                        let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                        if let Some(result) = function.results.get_mut(position) {
+                            result.metadata = metadata;
+                            result.metadata_payload = payload;
+                        }
+                    }
+                }
+                if let Some(region) = function.regions.first_mut() {
+                    enrich_region_metadata(strings, raw_body, Some(raw_values), region)?;
+                }
+            }
+            Ok(jeff::jeff_capnp::function::Declaration(declaration)) => {
+                let raw_inputs = declaration.get_inputs()?;
+                for (index, raw_value) in raw_inputs.iter().enumerate() {
+                    let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                    if let Some(value) = function.arguments.get_mut(index) {
+                        value.metadata = metadata;
+                        value.metadata_payload = payload;
+                    }
+                }
+                let raw_outputs = declaration.get_outputs()?;
+                for (index, raw_value) in raw_outputs.iter().enumerate() {
+                    let (metadata, payload) = raw_value_metadata(strings, raw_value)?;
+                    if let Some(value) = function.results.get_mut(index) {
+                        value.metadata = metadata;
+                        value.metadata_payload = payload;
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(JeffPlironError::DeserializationFailed(error.to_string()));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 pub fn deserialize_value(value: &JeffValue) -> JeffResult<JeffValue> {

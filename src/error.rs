@@ -46,3 +46,9 @@ impl From<jeff::JeffError> for JeffPlironError {
         JeffPlironError::DeserializationFailed(error.to_string())
     }
 }
+
+impl From<capnp::Error> for JeffPlironError {
+    fn from(error: capnp::Error) -> Self {
+        JeffPlironError::DeserializationFailed(error.to_string())
+    }
+}

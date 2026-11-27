@@ -784,6 +784,7 @@ dependencies = [
 name = "jeff-pliron"
 version = "0.1.0"
 dependencies = [
+ "capnp",
  "jeff-format",
  "pliron",
  "reqwest",

@@ -1033,6 +1033,15 @@ fn module_roundtrips_through_dialect_boundary() {
 }
 
 #[test]
+fn malformed_binary_input_returns_deserialization_error() {
+    let result = jeff_pliron::deserialize_from_bytes(&[0, 1, 2, 3]);
+    assert!(matches!(
+        result,
+        Err(jeff_pliron::JeffPlironError::DeserializationFailed(_))
+    ));
+}
+
+#[test]
 fn exact_operation_variants_preserve_signedness_and_payloads() {
     let exact_integer_kinds = [
         (JeffOpKind::IntDivS, "jeff.int_divs"),
