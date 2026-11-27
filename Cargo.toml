@@ -9,6 +9,7 @@ license = "BSD-3-Clause"
 pliron = "0.20.0"
 thiserror = "2"
 jeff = { package = "jeff-format", git = "https://github.com/unitaryfoundation/jeff", tag = "jeff-v0.3.1" }
+semver = "1"
 
 [dev-dependencies]
 reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use jeff::reader::optype::{
-    ControlFlowOp, FuncOp, GateOpType, OpType, QubitOp, QubitRegisterOp, WellKnownGate,
+    ControlFlowOp, FuncOp, GateOp, GateOpType, OpType, QubitOp, QubitRegisterOp, WellKnownGate,
 };
 use jeff::reader::{
     Function as UpstreamFunction, FunctionIOValue as UpstreamFunctionIOValue,
@@ -12,8 +12,13 @@ use jeff::types::Type as UpstreamType;
 use jeff::{Jeff, reader::ReadJeff};
 
 use crate::{
+    attributes::GateMetadata,
     error::{JeffPlironError, JeffResult},
-    ops::{JeffFunction, JeffModule, JeffOp, JeffOpKind, JeffRegion, JeffValue},
+    ops::{
+        JeffFloatArrayConstant, JeffFloatConstant, JeffFunction, JeffFunctionKind,
+        JeffIntegerArrayConstant, JeffIntegerConstant, JeffModule, JeffOp, JeffOpKind,
+        JeffOpPayload, JeffRegion, JeffValue, JeffValueTable,
+    },
     types::JeffType,
 };
 
@@ -70,6 +75,11 @@ pub fn deserialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
         strings: crate::attributes::StringTable::new(),
         functions: Vec::new(),
         metadata: module.metadata.clone(),
+        metadata_payload: module.metadata_payload.clone(),
+        version: module.version.clone(),
+        entrypoint: module.entrypoint,
+        tool: module.tool.clone(),
+        tool_version: module.tool_version.clone(),
     };
 
     let mut rebuilt_strings = crate::attributes::StringTable::new();
@@ -163,20 +173,31 @@ pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
 }
 
 fn deserialize_upstream_value_like<V: UpstreamValueLike>(value: &V) -> JeffResult<JeffValue> {
-    Ok(JeffValue {
+    let mut result = JeffValue {
         ty: JeffType::from(value.jeff_type()),
         name: None,
-        index: None,
-    })
+        index: value.jeff_id(),
+        metadata: Vec::new(),
+        metadata_payload: Vec::new(),
+    };
+    if let Some(id) = value.jeff_id() {
+        result.index = Some(id);
+    }
+    Ok(result)
 }
 
 trait UpstreamValueLike {
     fn jeff_type(&self) -> UpstreamType;
+    fn jeff_id(&self) -> Option<usize>;
 }
 
 impl<'a> UpstreamValueLike for UpstreamWireValue<'a> {
     fn jeff_type(&self) -> UpstreamType {
         self.ty()
+    }
+
+    fn jeff_id(&self) -> Option<usize> {
+        Some(self.id() as usize)
     }
 }
 
@@ -184,20 +205,47 @@ impl<'a> UpstreamValueLike for UpstreamFunctionIOValue<'a> {
     fn jeff_type(&self) -> UpstreamType {
         self.ty()
     }
+
+    fn jeff_id(&self) -> Option<usize> {
+        None
+    }
 }
 
 pub(crate) fn deserialize_module_from_upstream(
     module: &UpstreamModule<'_>,
 ) -> JeffResult<JeffModule> {
+    let mut strings = crate::attributes::StringTable::new();
+    let upstream_strings = module.strings();
+    for idx in 0..upstream_strings.len() {
+        let value = upstream_strings
+            .get(idx as u16, "module string")
+            .map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
+        strings.intern(value);
+    }
+
+    let metadata = Vec::new();
+    let metadata_payload = Vec::new();
+
     let functions = module
         .functions()
         .map(|function| deserialize_upstream_function(&function))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(JeffModule {
         name: None,
-        strings: crate::attributes::StringTable::new(),
+        strings,
         functions,
-        metadata: Vec::new(),
+        metadata,
+        metadata_payload,
+        version: Some(module.version()),
+        entrypoint: Some(module.entrypoint_id()),
+        tool: {
+            let tool = module.tool();
+            (!tool.is_empty()).then(|| tool.to_string())
+        },
+        tool_version: {
+            let tool_version = module.tool_version();
+            (!tool_version.is_empty()).then(|| tool_version.to_string())
+        },
     })
 }
 
@@ -205,8 +253,8 @@ fn deserialize_upstream_function_io(value: UpstreamFunctionIOValue<'_>) -> JeffR
     deserialize_upstream_value_like(&value)
 }
 
-fn deserialize_upstream_gate_kind(gate_type: GateOpType<'_>) -> JeffOpKind {
-    match gate_type {
+fn deserialize_upstream_gate(gate: GateOp<'_>) -> (JeffOpKind, JeffOpPayload) {
+    let kind = match gate.gate_type {
         GateOpType::WellKnown(WellKnownGate::GPhase) => JeffOpKind::GPhase,
         GateOpType::WellKnown(WellKnownGate::I) => JeffOpKind::I,
         GateOpType::WellKnown(WellKnownGate::X) => JeffOpKind::X,
@@ -222,27 +270,53 @@ fn deserialize_upstream_gate_kind(gate_type: GateOpType<'_>) -> JeffOpKind {
         GateOpType::WellKnown(WellKnownGate::U) => JeffOpKind::U,
         GateOpType::WellKnown(WellKnownGate::Swap) => JeffOpKind::Swap,
         GateOpType::WellKnown(_) => JeffOpKind::Custom,
-        GateOpType::Custom { name, .. } => match name.to_ascii_lowercase().as_str() {
-            "cx" | "cnot" => JeffOpKind::X,
-            "swap" => JeffOpKind::Swap,
-            "t" => JeffOpKind::T,
-            "s" => JeffOpKind::S,
-            "h" => JeffOpKind::H,
-            "x" => JeffOpKind::X,
-            "y" => JeffOpKind::Y,
-            "z" => JeffOpKind::Z,
-            "r1" => JeffOpKind::R1,
-            "rx" => JeffOpKind::Rx,
-            "ry" => JeffOpKind::Ry,
-            "rz" => JeffOpKind::Rz,
-            "u" => JeffOpKind::U,
-            _ => JeffOpKind::Custom,
-        },
-        GateOpType::PauliProdRotation { .. } => JeffOpKind::Custom,
-    }
+        GateOpType::Custom {
+            num_qubits,
+            num_params,
+            ..
+        } => {
+            let _ = (num_qubits, num_params);
+            JeffOpKind::Custom
+        }
+        GateOpType::PauliProdRotation { .. } => JeffOpKind::Ppr,
+    };
+
+    let gate_name = match gate.gate_type {
+        GateOpType::WellKnown(well_known) => Some(well_known.to_string()),
+        GateOpType::Custom { name, .. } => Some(name.to_string()),
+        GateOpType::PauliProdRotation { .. } => Some("ppr".to_string()),
+    };
+    let custom = match gate.gate_type {
+        GateOpType::Custom {
+            name,
+            num_qubits,
+            num_params,
+        } => vec![
+            name.to_string(),
+            num_qubits.to_string(),
+            num_params.to_string(),
+        ],
+        _ => Vec::new(),
+    };
+    let pauli_string = match gate.gate_type {
+        GateOpType::PauliProdRotation { pauli_string } => Some(pauli_string.to_string()),
+        _ => None,
+    };
+    let payload = JeffOpPayload::Gate(GateMetadata {
+        gate_name,
+        adjoint: gate.adjoint,
+        power: Some(gate.power as i32),
+        control_count: gate.control_qubits as usize,
+        custom,
+        metadata: Vec::new(),
+        pauli_string,
+    });
+
+    (kind, payload)
 }
 
 fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
+    let mut payload = JeffOpPayload::None;
     let kind = match op.op_type() {
         OpType::QubitOp(qubit_op) => match qubit_op {
             QubitOp::Alloc => JeffOpKind::QubitAlloc,
@@ -251,7 +325,11 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             QubitOp::Measure => JeffOpKind::QubitMeasure,
             QubitOp::MeasureNd => JeffOpKind::QubitMeasureNd,
             QubitOp::Reset => JeffOpKind::QubitReset,
-            QubitOp::Gate(gate) => deserialize_upstream_gate_kind(gate.gate_type),
+            QubitOp::Gate(gate) => {
+                let (kind, gate_payload) = deserialize_upstream_gate(gate);
+                payload = gate_payload;
+                kind
+            }
             _ => JeffOpKind::Custom,
         },
         OpType::QubitRegisterOp(qureg_op) => match qureg_op {
@@ -269,74 +347,199 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             _ => JeffOpKind::Custom,
         },
         OpType::IntOp(int_op) => match int_op {
-            jeff::reader::optype::IntOp::Const1(_) => JeffOpKind::IntConst,
-            jeff::reader::optype::IntOp::Const8(_) => JeffOpKind::IntConst,
-            jeff::reader::optype::IntOp::Const16(_) => JeffOpKind::IntConst,
-            jeff::reader::optype::IntOp::Const32(_) => JeffOpKind::IntConst,
-            jeff::reader::optype::IntOp::Const64(_) => JeffOpKind::IntConst,
+            jeff::reader::optype::IntOp::Const1(value) => {
+                payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const1(value));
+                JeffOpKind::IntConst
+            }
+            jeff::reader::optype::IntOp::Const8(value) => {
+                payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const8(value));
+                JeffOpKind::IntConst
+            }
+            jeff::reader::optype::IntOp::Const16(value) => {
+                payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const16(value));
+                JeffOpKind::IntConst
+            }
+            jeff::reader::optype::IntOp::Const32(value) => {
+                payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const32(value));
+                JeffOpKind::IntConst
+            }
+            jeff::reader::optype::IntOp::Const64(value) => {
+                payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const64(value));
+                JeffOpKind::IntConst
+            }
             jeff::reader::optype::IntOp::Add => JeffOpKind::IntAdd,
             jeff::reader::optype::IntOp::Sub => JeffOpKind::IntSub,
             jeff::reader::optype::IntOp::Mul => JeffOpKind::IntMul,
-            jeff::reader::optype::IntOp::DivS | jeff::reader::optype::IntOp::DivU => {
-                JeffOpKind::IntDiv
-            }
-            jeff::reader::optype::IntOp::Pow => JeffOpKind::IntMul,
+            jeff::reader::optype::IntOp::DivS => JeffOpKind::IntDivS,
+            jeff::reader::optype::IntOp::DivU => JeffOpKind::IntDivU,
+            jeff::reader::optype::IntOp::Pow => JeffOpKind::IntPow,
             jeff::reader::optype::IntOp::And => JeffOpKind::IntBitAnd,
             jeff::reader::optype::IntOp::Or => JeffOpKind::IntBitOr,
             jeff::reader::optype::IntOp::Xor => JeffOpKind::IntBitXor,
-            jeff::reader::optype::IntOp::Not => JeffOpKind::IntBitXor,
-            jeff::reader::optype::IntOp::MinS | jeff::reader::optype::IntOp::MinU => {
-                JeffOpKind::IntCmp
-            }
-            jeff::reader::optype::IntOp::MaxS | jeff::reader::optype::IntOp::MaxU => {
-                JeffOpKind::IntCmp
-            }
-            jeff::reader::optype::IntOp::Eq
-            | jeff::reader::optype::IntOp::LtS
-            | jeff::reader::optype::IntOp::LteS
-            | jeff::reader::optype::IntOp::LtU
-            | jeff::reader::optype::IntOp::LteU => JeffOpKind::IntCmp,
-            jeff::reader::optype::IntOp::Abs => JeffOpKind::IntCmp,
-            jeff::reader::optype::IntOp::RemS | jeff::reader::optype::IntOp::RemU => {
-                JeffOpKind::IntDiv
-            }
-            jeff::reader::optype::IntOp::Shl | jeff::reader::optype::IntOp::Shr => {
-                JeffOpKind::IntBitOr
-            }
+            jeff::reader::optype::IntOp::Not => JeffOpKind::IntNot,
+            jeff::reader::optype::IntOp::MinS => JeffOpKind::IntMinS,
+            jeff::reader::optype::IntOp::MinU => JeffOpKind::IntMinU,
+            jeff::reader::optype::IntOp::MaxS => JeffOpKind::IntMaxS,
+            jeff::reader::optype::IntOp::MaxU => JeffOpKind::IntMaxU,
+            jeff::reader::optype::IntOp::Eq => JeffOpKind::IntEq,
+            jeff::reader::optype::IntOp::LtS => JeffOpKind::IntLtS,
+            jeff::reader::optype::IntOp::LteS => JeffOpKind::IntLteS,
+            jeff::reader::optype::IntOp::LtU => JeffOpKind::IntLtU,
+            jeff::reader::optype::IntOp::LteU => JeffOpKind::IntLteU,
+            jeff::reader::optype::IntOp::Abs => JeffOpKind::IntAbs,
+            jeff::reader::optype::IntOp::RemS => JeffOpKind::IntRemS,
+            jeff::reader::optype::IntOp::RemU => JeffOpKind::IntRemU,
+            jeff::reader::optype::IntOp::Shl => JeffOpKind::IntShl,
+            jeff::reader::optype::IntOp::Shr => JeffOpKind::IntShr,
             jeff::reader::optype::IntOp::Select => JeffOpKind::IntSelect,
-            jeff::reader::optype::IntOp::ExtS | jeff::reader::optype::IntOp::ExtU => {
-                JeffOpKind::IntSelect
-            }
-            jeff::reader::optype::IntOp::Trunc => JeffOpKind::IntSelect,
-            jeff::reader::optype::IntOp::ToFloatS | jeff::reader::optype::IntOp::ToFloatU => {
-                JeffOpKind::IntCmp
-            }
+            jeff::reader::optype::IntOp::ExtS => JeffOpKind::IntExtS,
+            jeff::reader::optype::IntOp::ExtU => JeffOpKind::IntExtU,
+            jeff::reader::optype::IntOp::Trunc => JeffOpKind::IntTrunc,
+            jeff::reader::optype::IntOp::ToFloatS => JeffOpKind::IntToFloatS,
+            jeff::reader::optype::IntOp::ToFloatU => JeffOpKind::IntToFloatU,
             _ => JeffOpKind::Custom,
         },
-        OpType::IntArrayOp(_) => JeffOpKind::IntConst,
+        OpType::IntArrayOp(int_array_op) => match int_array_op {
+            jeff::reader::optype::IntArrayOp::ConstArray1(values) => {
+                payload = JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const1(
+                    values.values().collect(),
+                ));
+                JeffOpKind::IntArrayConst
+            }
+            jeff::reader::optype::IntArrayOp::ConstArray8(values) => {
+                payload = JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const8(
+                    values.values().collect(),
+                ));
+                JeffOpKind::IntArrayConst
+            }
+            jeff::reader::optype::IntArrayOp::ConstArray16(values) => {
+                payload = JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const16(
+                    values.values().collect(),
+                ));
+                JeffOpKind::IntArrayConst
+            }
+            jeff::reader::optype::IntArrayOp::ConstArray32(values) => {
+                payload = JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const32(
+                    values.values().collect(),
+                ));
+                JeffOpKind::IntArrayConst
+            }
+            jeff::reader::optype::IntArrayOp::ConstArray64(values) => {
+                payload = JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const64(
+                    values.values().collect(),
+                ));
+                JeffOpKind::IntArrayConst
+            }
+            jeff::reader::optype::IntArrayOp::Zero { .. } => JeffOpKind::IntArrayZero,
+            jeff::reader::optype::IntArrayOp::GetIndex => JeffOpKind::IntArrayGetIndex,
+            jeff::reader::optype::IntArrayOp::SetIndex => JeffOpKind::IntArraySetIndex,
+            jeff::reader::optype::IntArrayOp::Length => JeffOpKind::IntArrayLength,
+            jeff::reader::optype::IntArrayOp::Create => JeffOpKind::IntArrayCreate,
+            _ => JeffOpKind::Custom,
+        },
         OpType::FloatOp(float_op) => match float_op {
-            jeff::reader::optype::FloatOp::Const32(_)
-            | jeff::reader::optype::FloatOp::Const64(_) => JeffOpKind::FloatConst,
-            jeff::reader::optype::FloatOp::Add | jeff::reader::optype::FloatOp::Sub => {
-                JeffOpKind::FloatAdd
+            jeff::reader::optype::FloatOp::Const32(value) => {
+                payload = JeffOpPayload::FloatConstant(JeffFloatConstant::Const32(value.to_bits()));
+                JeffOpKind::FloatConst
             }
-            jeff::reader::optype::FloatOp::Mul | jeff::reader::optype::FloatOp::Div => {
-                JeffOpKind::FloatMul
+            jeff::reader::optype::FloatOp::Const64(value) => {
+                payload = JeffOpPayload::FloatConstant(JeffFloatConstant::Const64(value.to_bits()));
+                JeffOpKind::FloatConst
             }
+            jeff::reader::optype::FloatOp::Add => JeffOpKind::FloatAdd,
+            jeff::reader::optype::FloatOp::Sub => JeffOpKind::FloatSub,
+            jeff::reader::optype::FloatOp::Mul => JeffOpKind::FloatMul,
+            jeff::reader::optype::FloatOp::Div => JeffOpKind::FloatDiv,
+            jeff::reader::optype::FloatOp::Pow => JeffOpKind::FloatPow,
             jeff::reader::optype::FloatOp::Eq
             | jeff::reader::optype::FloatOp::Lt
-            | jeff::reader::optype::FloatOp::Lte
-            | jeff::reader::optype::FloatOp::Max
-            | jeff::reader::optype::FloatOp::Min => JeffOpKind::FloatCmp,
+            | jeff::reader::optype::FloatOp::Lte => JeffOpKind::FloatCmp,
+            jeff::reader::optype::FloatOp::Sqrt => JeffOpKind::FloatSqrt,
+            jeff::reader::optype::FloatOp::Abs => JeffOpKind::FloatAbs,
+            jeff::reader::optype::FloatOp::Ceil => JeffOpKind::FloatCeil,
+            jeff::reader::optype::FloatOp::Floor => JeffOpKind::FloatFloor,
+            jeff::reader::optype::FloatOp::IsNan => JeffOpKind::FloatIsNan,
+            jeff::reader::optype::FloatOp::IsInf => JeffOpKind::FloatIsInf,
+            jeff::reader::optype::FloatOp::Exp => JeffOpKind::FloatExp,
+            jeff::reader::optype::FloatOp::Log => JeffOpKind::FloatLog,
+            jeff::reader::optype::FloatOp::Sin => JeffOpKind::FloatSin,
+            jeff::reader::optype::FloatOp::Cos => JeffOpKind::FloatCos,
+            jeff::reader::optype::FloatOp::Tan => JeffOpKind::FloatTan,
+            jeff::reader::optype::FloatOp::Asin => JeffOpKind::FloatAsin,
+            jeff::reader::optype::FloatOp::Acos => JeffOpKind::FloatAcos,
+            jeff::reader::optype::FloatOp::Atan => JeffOpKind::FloatAtan,
+            jeff::reader::optype::FloatOp::Atan2 => JeffOpKind::FloatAtan2,
+            jeff::reader::optype::FloatOp::Sinh => JeffOpKind::FloatSinh,
+            jeff::reader::optype::FloatOp::Cosh => JeffOpKind::FloatCosh,
+            jeff::reader::optype::FloatOp::Tanh => JeffOpKind::FloatTanh,
+            jeff::reader::optype::FloatOp::Asinh => JeffOpKind::FloatAsinh,
+            jeff::reader::optype::FloatOp::Acosh => JeffOpKind::FloatAcosh,
+            jeff::reader::optype::FloatOp::Atanh => JeffOpKind::FloatAtanh,
+            jeff::reader::optype::FloatOp::Max => JeffOpKind::FloatMax,
+            jeff::reader::optype::FloatOp::Min => JeffOpKind::FloatMin,
+            jeff::reader::optype::FloatOp::Select => JeffOpKind::FloatSelect,
+            jeff::reader::optype::FloatOp::Ext => JeffOpKind::FloatExt,
+            jeff::reader::optype::FloatOp::Trunc => JeffOpKind::FloatTrunc,
+            jeff::reader::optype::FloatOp::ToSInt => JeffOpKind::FloatToSInt,
+            jeff::reader::optype::FloatOp::ToUInt => JeffOpKind::FloatToUInt,
             _ => JeffOpKind::FloatConst,
         },
-        OpType::FloatArrayOp(_) => JeffOpKind::FloatConst,
-        OpType::ControlFlowOp(control_flow) => match *control_flow {
-            ControlFlowOp::Switch(_) => JeffOpKind::ScfSwitch,
-            ControlFlowOp::For { .. } => JeffOpKind::ScfFor,
-            ControlFlowOp::While { .. } => JeffOpKind::ScfWhile,
+        OpType::FloatArrayOp(float_array_op) => match float_array_op {
+            jeff::reader::optype::FloatArrayOp::Const32(values) => {
+                payload = JeffOpPayload::FloatArrayConstant(JeffFloatArrayConstant::Const32(
+                    values.values().map(|value| value.to_bits()).collect(),
+                ));
+                JeffOpKind::FloatArrayConst
+            }
+            jeff::reader::optype::FloatArrayOp::Const64(values) => {
+                payload = JeffOpPayload::FloatArrayConstant(JeffFloatArrayConstant::Const64(
+                    values.values().map(|value| value.to_bits()).collect(),
+                ));
+                JeffOpKind::FloatArrayConst
+            }
+            jeff::reader::optype::FloatArrayOp::Zero { .. } => JeffOpKind::FloatArrayZero,
+            jeff::reader::optype::FloatArrayOp::GetIndex => JeffOpKind::FloatArrayGetIndex,
+            jeff::reader::optype::FloatArrayOp::SetIndex => JeffOpKind::FloatArraySetIndex,
+            jeff::reader::optype::FloatArrayOp::Length => JeffOpKind::FloatArrayLength,
+            jeff::reader::optype::FloatArrayOp::Create => JeffOpKind::FloatArrayCreate,
+            _ => JeffOpKind::Custom,
         },
-        OpType::FuncOp(FuncOp { .. }) => JeffOpKind::FuncCall,
+        OpType::ControlFlowOp(control_flow) => match *control_flow {
+            ControlFlowOp::Switch(switch) => {
+                let branches = switch
+                    .branches()
+                    .map(|region| deserialize_upstream_region(&region))
+                    .collect::<JeffResult<Vec<_>>>()?;
+                let default_branch = switch
+                    .default_branch()
+                    .map(|region| deserialize_upstream_region(&region))
+                    .transpose()?;
+                payload = JeffOpPayload::Switch {
+                    branches,
+                    default_branch,
+                };
+                JeffOpKind::ScfSwitch
+            }
+            ControlFlowOp::For { region } => {
+                payload = JeffOpPayload::For {
+                    region: deserialize_upstream_region(&region)?,
+                };
+                JeffOpKind::ScfFor
+            }
+            ControlFlowOp::While { before, after } => {
+                payload = JeffOpPayload::While {
+                    before: deserialize_upstream_region(&before)?,
+                    after: deserialize_upstream_region(&after)?,
+                };
+                JeffOpKind::ScfWhile
+            }
+        },
+        OpType::FuncOp(FuncOp { func_idx }) => {
+            payload = JeffOpPayload::FunctionCall {
+                function_id: func_idx as u32,
+            };
+            JeffOpKind::FuncCall
+        }
         _ => JeffOpKind::Custom,
     };
 
@@ -352,12 +555,21 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
         outputs.push(deserialize_upstream_value_like(&value)?);
     }
 
+    let input_ids = inputs.iter().filter_map(|value| value.index).collect();
+    let output_ids = outputs.iter().filter_map(|value| value.index).collect();
+    let metadata = Vec::new();
+    let metadata_payload = Vec::new();
+
     Ok(JeffOp {
         kind,
         name: None,
         inputs,
         outputs,
-        metadata: Vec::new(),
+        metadata,
+        input_ids,
+        output_ids,
+        payload,
+        metadata_payload,
     })
 }
 
@@ -366,9 +578,15 @@ fn deserialize_upstream_function(function: &UpstreamFunction<'_>) -> JeffResult<
     let mut arguments = Vec::new();
     let mut results = Vec::new();
     let mut regions = Vec::new();
+    let mut values = JeffValueTable::default();
+    let metadata = Vec::new();
+    let metadata_payload = Vec::new();
+
+    let kind;
 
     match function {
         UpstreamFunction::Declaration(decl) => {
+            kind = JeffFunctionKind::Declaration;
             for value in decl.input_types() {
                 let value =
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
@@ -381,6 +599,7 @@ fn deserialize_upstream_function(function: &UpstreamFunction<'_>) -> JeffResult<
             }
         }
         UpstreamFunction::Definition(def) => {
+            kind = JeffFunctionKind::Definition;
             for value in def.input_types() {
                 let value =
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
@@ -391,20 +610,44 @@ fn deserialize_upstream_function(function: &UpstreamFunction<'_>) -> JeffResult<
                     value.map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))?;
                 results.push(deserialize_upstream_function_io(value)?);
             }
+            for (id, value) in def.values().iter() {
+                let mut value = deserialize_upstream_value_like(&value)?;
+                value.index = Some(id as usize);
+                values.push(value);
+            }
             regions.push(deserialize_upstream_region(&def.body())?);
         }
     }
 
     Ok(JeffFunction {
         name,
+        kind: Some(kind),
+        values,
         arguments,
         results,
         regions,
-        metadata: Vec::new(),
+        metadata,
+        metadata_payload,
     })
 }
 
 fn deserialize_upstream_region(region: &UpstreamRegion<'_>) -> JeffResult<JeffRegion> {
+    let sources = region
+        .sources()
+        .map(|value| {
+            value
+                .map(|value| value.id() as usize)
+                .map_err(|err| JeffPlironError::InvalidValueMapping(err.to_string()))
+        })
+        .collect::<JeffResult<Vec<_>>>()?;
+    let targets = region
+        .targets()
+        .map(|value| {
+            value
+                .map(|value| value.id() as usize)
+                .map_err(|err| JeffPlironError::InvalidValueMapping(err.to_string()))
+        })
+        .collect::<JeffResult<Vec<_>>>()?;
     let ops = region
         .operations()
         .map(|op| {
@@ -412,10 +655,15 @@ fn deserialize_upstream_region(region: &UpstreamRegion<'_>) -> JeffResult<JeffRe
                 .map_err(|err| JeffPlironError::DeserializationFailed(err.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let metadata = Vec::new();
+    let metadata_payload = Vec::new();
     Ok(JeffRegion {
         name: None,
+        sources,
+        targets,
         ops,
-        metadata: Vec::new(),
+        metadata,
+        metadata_payload,
     })
 }
 
@@ -455,6 +703,17 @@ pub fn deserialize_op(op: &JeffOp) -> JeffResult<JeffOp> {
         value.index = Some(next_index);
         next_index += 1;
     }
+
+    rebuilt.input_ids = rebuilt
+        .inputs
+        .iter()
+        .filter_map(|value| value.index)
+        .collect();
+    rebuilt.output_ids = rebuilt
+        .outputs
+        .iter()
+        .filter_map(|value| value.index)
+        .collect();
 
     Ok(rebuilt)
 }

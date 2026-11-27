@@ -14,6 +14,23 @@ pub enum JeffPlironError {
     SerializationFailed(String),
     #[error("deserialization failed: {0}")]
     DeserializationFailed(String),
+    #[error(
+        "invalid value id {value_id} in function {function}; function has {value_count} values"
+    )]
+    InvalidValueId {
+        function: String,
+        value_id: usize,
+        value_count: usize,
+    },
+    #[error("invalid function id {function_id}; module has {function_count} functions")]
+    InvalidFunctionId {
+        function_id: u32,
+        function_count: usize,
+    },
+    #[error("invalid string-table index {index}; table has {count} entries")]
+    InvalidStringTableIndex { index: usize, count: usize },
+    #[error("invalid metadata payload for {name}: {reason}")]
+    InvalidMetadataPayload { name: String, reason: String },
 }
 
 pub type JeffResult<T> = Result<T, JeffPlironError>;

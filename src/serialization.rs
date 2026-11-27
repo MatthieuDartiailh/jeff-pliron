@@ -107,6 +107,8 @@ pub fn serialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
                     }
                     serialize_value_index(value, &mut ctx)?;
                 }
+                op.input_ids = op.inputs.iter().filter_map(|value| value.index).collect();
+                op.output_ids = op.outputs.iter().filter_map(|value| value.index).collect();
             }
         }
 
@@ -166,6 +168,26 @@ pub fn serialize_op(op: &JeffOp) -> JeffResult<JeffOp> {
             lowered.inputs.len() + lowered.outputs.len()
         ));
     }
+    for (idx, value) in lowered.inputs.iter_mut().enumerate() {
+        if value.index.is_none() {
+            value.index = Some(idx);
+        }
+    }
+    for (idx, value) in lowered.outputs.iter_mut().enumerate() {
+        if value.index.is_none() {
+            value.index = Some(idx + lowered.inputs.len());
+        }
+    }
+    lowered.input_ids = lowered
+        .inputs
+        .iter()
+        .filter_map(|value| value.index)
+        .collect();
+    lowered.output_ids = lowered
+        .outputs
+        .iter()
+        .filter_map(|value| value.index)
+        .collect();
     Ok(lowered)
 }
 
@@ -284,25 +306,36 @@ mod tests {
             strings: StringTable::new(),
             functions: vec![JeffFunction {
                 name: None,
+                kind: None,
+                values: crate::ops::JeffValueTable::default(),
                 arguments: vec![JeffValue::new(JeffType::Qubit)],
                 results: vec![JeffValue::new(JeffType::Qubit)],
                 regions: vec![JeffRegion {
                     name: None,
+                    sources: Vec::new(),
+                    targets: Vec::new(),
                     ops: vec![JeffOp::new(JeffOpKind::QubitAlloc)],
                     metadata: vec![crate::attributes::JeffMeta {
                         name: "region.meta".to_string(),
                         value: "alpha".to_string(),
                     }],
+                    metadata_payload: Vec::new(),
                 }],
                 metadata: vec![crate::attributes::JeffMeta {
                     name: "function.meta".to_string(),
                     value: "beta".to_string(),
                 }],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![crate::attributes::JeffMeta {
                 name: "module.meta".to_string(),
                 value: "gamma".to_string(),
             }],
+            metadata_payload: Vec::new(),
+            version: None,
+            entrypoint: None,
+            tool: None,
+            tool_version: None,
         };
 
         let lowered = serialize_module(&module).unwrap();

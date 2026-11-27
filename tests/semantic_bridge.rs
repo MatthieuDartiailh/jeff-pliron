@@ -1,7 +1,8 @@
 use jeff::types::{FloatPrecision as JeffFloatPrecision, Type as JeffTypeFromCrate};
 use jeff_pliron::{
-    FloatPrecision, JeffFunction, JeffMeta, JeffModule, JeffOp, JeffOpKind, JeffRegion, JeffType,
-    JeffValue, StringTable,
+    FloatPrecision, JeffFunction, JeffFunctionKind, JeffMeta, JeffMetaPayload, JeffMetaValue,
+    JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffRegion, JeffType, JeffValue, JeffValueTable,
+    StringTable,
 };
 
 fn normalize_metadata(metadata: &[JeffMeta]) -> Vec<(String, String)> {
@@ -25,11 +26,35 @@ fn assert_value_equal(left: &JeffValue, right: &JeffValue, context: &str) {
     assert_eq!(left.ty, right.ty, "value type mismatch at {context}");
     assert_eq!(left.name, right.name, "value name mismatch at {context}");
     assert_eq!(left.index, right.index, "value index mismatch at {context}");
+    assert_eq!(
+        left.metadata, right.metadata,
+        "value metadata mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "value typed metadata mismatch at {context}"
+    );
 }
 
 fn assert_op_equal(left: &JeffOp, right: &JeffOp, context: &str) {
     assert_eq!(left.kind, right.kind, "op kind mismatch at {context}");
     assert_eq!(left.name, right.name, "op name mismatch at {context}");
+    assert_eq!(
+        left.input_ids, right.input_ids,
+        "op input id mismatch at {context}"
+    );
+    assert_eq!(
+        left.output_ids, right.output_ids,
+        "op output id mismatch at {context}"
+    );
+    assert_eq!(
+        left.payload, right.payload,
+        "op payload mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "op typed metadata mismatch at {context}"
+    );
     assert_eq!(
         left.inputs.len(),
         right.inputs.len(),
@@ -53,6 +78,18 @@ fn assert_op_equal(left: &JeffOp, right: &JeffOp, context: &str) {
 fn assert_region_equal(left: &JeffRegion, right: &JeffRegion, context: &str) {
     assert_eq!(left.name, right.name, "region name mismatch at {context}");
     assert_eq!(
+        left.sources, right.sources,
+        "region source mismatch at {context}"
+    );
+    assert_eq!(
+        left.targets, right.targets,
+        "region target mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "region typed metadata mismatch at {context}"
+    );
+    assert_eq!(
         left.ops.len(),
         right.ops.len(),
         "region op count mismatch at {context}"
@@ -65,6 +102,25 @@ fn assert_region_equal(left: &JeffRegion, right: &JeffRegion, context: &str) {
 
 fn assert_function_equal(left: &JeffFunction, right: &JeffFunction, context: &str) {
     assert_eq!(left.name, right.name, "function name mismatch at {context}");
+    assert_eq!(left.kind, right.kind, "function kind mismatch at {context}");
+    assert_eq!(
+        left.values.entries.len(),
+        right.values.entries.len(),
+        "function value table size mismatch at {context}"
+    );
+    for (idx, (left_value, right_value)) in left
+        .values
+        .entries
+        .iter()
+        .zip(&right.values.entries)
+        .enumerate()
+    {
+        assert_value_equal(left_value, right_value, &format!("{context} value[{idx}]"));
+    }
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "function typed metadata mismatch at {context}"
+    );
     assert_eq!(
         left.arguments.len(),
         right.arguments.len(),
@@ -99,6 +155,23 @@ fn assert_function_equal(left: &JeffFunction, right: &JeffFunction, context: &st
 
 fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
     assert_eq!(left.name, right.name, "module name mismatch at {context}");
+    assert_eq!(
+        left.version, right.version,
+        "module version mismatch at {context}"
+    );
+    assert_eq!(
+        left.entrypoint, right.entrypoint,
+        "module entrypoint mismatch at {context}"
+    );
+    assert_eq!(left.tool, right.tool, "module tool mismatch at {context}");
+    assert_eq!(
+        left.tool_version, right.tool_version,
+        "module tool version mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "module typed metadata mismatch at {context}"
+    );
     assert_eq!(
         left.functions.len(),
         right.functions.len(),
@@ -137,10 +210,14 @@ fn build_module(name: &str, ops: Vec<JeffOp>) -> JeffModule {
         strings: StringTable::new(),
         functions: vec![JeffFunction {
             name: Some("main".to_string()),
+            kind: None,
+            values: Default::default(),
             arguments: vec![],
             results: vec![],
             regions: vec![JeffRegion {
                 name: Some("entry".to_string()),
+                sources: Vec::new(),
+                targets: Vec::new(),
                 ops,
                 metadata: vec![
                     JeffMeta {
@@ -152,6 +229,7 @@ fn build_module(name: &str, ops: Vec<JeffOp>) -> JeffModule {
                         value: "first".to_string(),
                     },
                 ],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![
                 JeffMeta {
@@ -163,6 +241,7 @@ fn build_module(name: &str, ops: Vec<JeffOp>) -> JeffModule {
                     value: "first".to_string(),
                 },
             ],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![
             JeffMeta {
@@ -174,6 +253,11 @@ fn build_module(name: &str, ops: Vec<JeffOp>) -> JeffModule {
                 value: "first".to_string(),
             },
         ],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     }
 }
 
@@ -192,10 +276,14 @@ fn module_round_trip_preserves_semantic_graph() {
         strings,
         functions: vec![JeffFunction {
             name: Some("main".to_string()),
+            kind: None,
+            values: Default::default(),
             arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
             results: vec![JeffValue::named(JeffType::Qubit, "q1").with_index(1)],
             regions: vec![JeffRegion {
                 name: Some("entry".to_string()),
+                sources: Vec::new(),
+                targets: Vec::new(),
                 ops: vec![
                     JeffOp::new(JeffOpKind::X)
                         .with_name("gate_x")
@@ -207,16 +295,23 @@ fn module_round_trip_preserves_semantic_graph() {
                     name: "region.kind".to_string(),
                     value: "body".to_string(),
                 }],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![JeffMeta {
                 name: "func.kind".to_string(),
                 value: "entry".to_string(),
             }],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![JeffMeta {
             name: "module.kind".to_string(),
             value: "demo".to_string(),
         }],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     };
 
     let roundtrip = round_trip_module(&module);
@@ -243,10 +338,14 @@ fn module_round_trip_preserves_semantic_graph() {
 fn function_and_region_round_trip_preserve_signature_and_io() {
     let function = JeffFunction {
         name: Some("semantic_fn".to_string()),
+        kind: None,
+        values: Default::default(),
         arguments: vec![JeffValue::named(JeffType::Int { bits: 32 }, "lhs").with_index(0)],
         results: vec![JeffValue::named(JeffType::Int { bits: 32 }, "rhs").with_index(1)],
         regions: vec![JeffRegion {
             name: Some("body".to_string()),
+            sources: Vec::new(),
+            targets: Vec::new(),
             ops: vec![
                 JeffOp::new(JeffOpKind::IntAdd)
                     .with_name("add")
@@ -258,11 +357,13 @@ fn function_and_region_round_trip_preserve_signature_and_io() {
                 name: "region.tag".to_string(),
                 value: "entry".to_string(),
             }],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![JeffMeta {
             name: "fn.tag".to_string(),
             value: "semantic".to_string(),
         }],
+        metadata_payload: Vec::new(),
     };
 
     let module = JeffModule {
@@ -270,6 +371,11 @@ fn function_and_region_round_trip_preserve_signature_and_io() {
         strings: StringTable::new(),
         functions: vec![function.clone()],
         metadata: vec![],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     };
 
     let roundtrip = round_trip_module(&module);
@@ -321,10 +427,14 @@ fn metadata_and_string_table_round_trip_preserve_semantic_payloads() {
         strings,
         functions: vec![JeffFunction {
             name: Some("main".to_string()),
+            kind: None,
+            values: Default::default(),
             arguments: vec![],
             results: vec![],
             regions: vec![JeffRegion {
                 name: Some("entry".to_string()),
+                sources: Vec::new(),
+                targets: Vec::new(),
                 ops: vec![
                     JeffOp::new(JeffOpKind::H)
                         .with_name("h")
@@ -334,16 +444,23 @@ fn metadata_and_string_table_round_trip_preserve_semantic_payloads() {
                     name: "region.meta".to_string(),
                     value: "alpha".to_string(),
                 }],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![JeffMeta {
                 name: "function.meta".to_string(),
                 value: "beta".to_string(),
             }],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![JeffMeta {
             name: "module.meta".to_string(),
             value: "gamma".to_string(),
         }],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     };
 
     let roundtrip = round_trip_module(&module);
@@ -683,20 +800,31 @@ fn deserializer_reconstructs_missing_names_and_indices() {
         strings: StringTable::new(),
         functions: vec![JeffFunction {
             name: None,
+            kind: None,
+            values: Default::default(),
             arguments: vec![JeffValue::new(JeffType::Qubit)],
             results: vec![JeffValue::new(JeffType::Qubit)],
             regions: vec![JeffRegion {
                 name: None,
+                sources: Vec::new(),
+                targets: Vec::new(),
                 ops: vec![
                     JeffOp::new(JeffOpKind::X)
                         .with_input(JeffValue::new(JeffType::Qubit))
                         .with_output(JeffValue::new(JeffType::Qubit)),
                 ],
                 metadata: vec![],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     };
 
     let rebuilt = jeff_pliron::deserialize_module(&module).unwrap();
@@ -736,6 +864,8 @@ fn value_serialization_keeps_semantics() {
         },
         name: Some("angle".to_string()),
         index: None,
+        metadata: Vec::new(),
+        metadata_payload: Vec::new(),
     };
 
     let lowered = jeff_pliron::serialize_value(&value).unwrap();
@@ -765,10 +895,14 @@ fn module_serialization_is_stable() {
         strings,
         functions: vec![JeffFunction {
             name: Some("entry".to_string()),
+            kind: None,
+            values: Default::default(),
             arguments: vec![JeffValue::named(JeffType::Qubit, "q0")],
             results: vec![JeffValue::named(JeffType::Qubit, "q1")],
             regions: vec![JeffRegion {
                 name: Some("entry_region".to_string()),
+                sources: Vec::new(),
+                targets: Vec::new(),
                 ops: vec![
                     JeffOp::new(JeffOpKind::QubitAlloc)
                         .with_name("alloc0")
@@ -779,16 +913,23 @@ fn module_serialization_is_stable() {
                     name: "region.meta".to_string(),
                     value: "alpha".to_string(),
                 }],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![JeffMeta {
                 name: "function.meta".to_string(),
                 value: "beta".to_string(),
             }],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![JeffMeta {
             name: "module.meta".to_string(),
             value: "gamma".to_string(),
         }],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     };
 
     let lowered = jeff_pliron::serialize_module(&module).unwrap();
@@ -826,10 +967,14 @@ fn module_roundtrips_through_dialect_boundary() {
         strings: jeff_pliron::StringTable::new(),
         functions: vec![JeffFunction {
             name: Some("main".to_string()),
+            kind: None,
+            values: Default::default(),
             arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
             results: vec![JeffValue::named(JeffType::Qubit, "q1").with_index(1)],
             regions: vec![JeffRegion {
                 name: Some("body".to_string()),
+                sources: Vec::new(),
+                targets: Vec::new(),
                 ops: vec![
                     JeffOp::new(JeffOpKind::QubitAlloc)
                         .with_name("alloc0")
@@ -840,10 +985,17 @@ fn module_roundtrips_through_dialect_boundary() {
                         .with_output(JeffValue::named(JeffType::Qubit, "q3").with_index(1)),
                 ],
                 metadata: vec![],
+                metadata_payload: Vec::new(),
             }],
             metadata: vec![],
+            metadata_payload: Vec::new(),
         }],
         metadata: vec![],
+        metadata_payload: Vec::new(),
+        version: None,
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
     };
 
     let lowered = jeff_pliron::serialize_module(&module).unwrap();
@@ -877,6 +1029,94 @@ fn module_roundtrips_through_dialect_boundary() {
     assert_eq!(
         rebuilt.functions[0].regions[0].ops[0].outputs[0].ty,
         JeffType::Qubit
+    );
+}
+
+#[test]
+fn lossless_model_preserves_identity_payload_and_typed_metadata() {
+    let mut values = JeffValueTable::default();
+    let first = JeffValue::named(JeffType::Qubit, "q0").with_index(0);
+    let second = JeffValue::named(JeffType::Int { bits: 1 }, "c0").with_index(1);
+    values.push(first);
+    values.push(second);
+    assert_eq!(values.get(0).unwrap().name.as_deref(), Some("q0"));
+    assert_eq!(values.get(1).unwrap().index, Some(1));
+
+    let branch = JeffRegion {
+        name: Some("branch".to_string()),
+        sources: vec![1],
+        targets: vec![1],
+        ops: vec![JeffOp::new(JeffOpKind::IntAdd).with_name("add")],
+        metadata: Vec::new(),
+        metadata_payload: vec![JeffMetaPayload::text("branch.kind", "true")],
+    };
+    let mut op = JeffOp::new(JeffOpKind::ScfSwitch).with_name("switch");
+    op.payload = JeffOpPayload::Switch {
+        branches: vec![branch.clone()],
+        default_branch: Some(branch),
+    };
+
+    let function = JeffFunction {
+        name: Some("main".to_string()),
+        kind: Some(JeffFunctionKind::Definition),
+        values,
+        arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
+        results: vec![JeffValue::named(JeffType::Int { bits: 1 }, "c0").with_index(1)],
+        regions: vec![JeffRegion {
+            name: Some("entry".to_string()),
+            sources: vec![0],
+            targets: vec![1],
+            ops: vec![op],
+            metadata: Vec::new(),
+            metadata_payload: Vec::new(),
+        }],
+        metadata: Vec::new(),
+        metadata_payload: vec![JeffMetaPayload {
+            name: "function.kind".to_string(),
+            value: JeffMetaValue::Text("definition".to_string()),
+        }],
+    };
+    let module = JeffModule {
+        name: Some("demo".to_string()),
+        strings: StringTable::new(),
+        functions: vec![function],
+        metadata: Vec::new(),
+        metadata_payload: vec![JeffMetaPayload {
+            name: "tool".to_string(),
+            value: JeffMetaValue::Text("catalyst".to_string()),
+        }],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: Some("catalyst".to_string()),
+        tool_version: Some("1.0".to_string()),
+    };
+
+    module
+        .validate()
+        .expect("lossless model must have valid cross-references");
+    let mut invalid = module.clone();
+    invalid.entrypoint = Some(99);
+    assert!(invalid.validate().is_err());
+
+    let roundtrip = round_trip_module(&module);
+    assert_module_equal(
+        &module,
+        &roundtrip,
+        "lossless_model_preserves_identity_payload",
+    );
+    assert_eq!(
+        roundtrip.functions[0].regions[0].sources,
+        vec![0],
+        "region sources must remain stable"
+    );
+    assert_eq!(
+        roundtrip.functions[0].regions[0].ops[0].payload,
+        module.functions[0].regions[0].ops[0].payload,
+        "SCF payload must remain attached to the operation"
+    );
+    assert_eq!(
+        roundtrip.metadata_payload[0].value,
+        JeffMetaValue::Text("catalyst".to_string())
     );
 }
 

@@ -11,6 +11,60 @@ pub struct JeffMeta {
     pub value: String,
 }
 
+/// Typed representation of JEFF metadata payloads.
+///
+/// String-valued metadata is kept as text for common JEFF metadata. Numeric,
+/// boolean, and raw payloads are represented explicitly instead of being
+/// stringified and losing type information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JeffMetaValue {
+    Text(String),
+    Bool(bool),
+    I64(i64),
+    U64(u64),
+    F32(u32),
+    F64(u64),
+    Bytes(Vec<u8>),
+    Null,
+    Unsupported(String),
+}
+
+impl From<String> for JeffMetaValue {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for JeffMetaValue {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string())
+    }
+}
+
+impl JeffMetaValue {
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JeffMetaPayload {
+    pub name: String,
+    pub value: JeffMetaValue,
+}
+
+impl JeffMetaPayload {
+    pub fn text(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: JeffMetaValue::Text(value.into()),
+        }
+    }
+}
+
 /// Gate-specific metadata attached to a JEFF operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateMetadata {
@@ -20,6 +74,7 @@ pub struct GateMetadata {
     pub control_count: usize,
     pub custom: Vec<String>,
     pub metadata: Vec<JeffMeta>,
+    pub pauli_string: Option<String>,
 }
 
 /// A compact string interning table used by the JEFF dialect.
