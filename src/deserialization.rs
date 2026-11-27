@@ -172,7 +172,10 @@ pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
     deserialize_module_from_upstream(&module)
 }
 
-fn deserialize_upstream_value_like<V: UpstreamValueLike>(value: &V) -> JeffResult<JeffValue> {
+fn deserialize_upstream_value_like<V>(value: &V) -> JeffResult<JeffValue>
+where
+    V: UpstreamValueLike,
+{
     let mut result = JeffValue {
         ty: JeffType::from(value.jeff_type()),
         name: None,
@@ -253,7 +256,7 @@ fn deserialize_upstream_function_io(value: UpstreamFunctionIOValue<'_>) -> JeffR
     deserialize_upstream_value_like(&value)
 }
 
-fn deserialize_upstream_gate(gate: GateOp<'_>) -> (JeffOpKind, JeffOpPayload) {
+fn deserialize_upstream_gate(gate: GateOp<'_>) -> JeffResult<(JeffOpKind, JeffOpPayload)> {
     let kind = match gate.gate_type {
         GateOpType::WellKnown(WellKnownGate::GPhase) => JeffOpKind::GPhase,
         GateOpType::WellKnown(WellKnownGate::I) => JeffOpKind::I,
@@ -269,15 +272,12 @@ fn deserialize_upstream_gate(gate: GateOp<'_>) -> (JeffOpKind, JeffOpPayload) {
         GateOpType::WellKnown(WellKnownGate::H) => JeffOpKind::H,
         GateOpType::WellKnown(WellKnownGate::U) => JeffOpKind::U,
         GateOpType::WellKnown(WellKnownGate::Swap) => JeffOpKind::Swap,
-        GateOpType::WellKnown(_) => JeffOpKind::Custom,
-        GateOpType::Custom {
-            num_qubits,
-            num_params,
-            ..
-        } => {
-            let _ = (num_qubits, num_params);
-            JeffOpKind::Custom
+        GateOpType::WellKnown(_) => {
+            return Err(JeffPlironError::UnsupportedOp(
+                "unknown well-known JEFF gate variant".to_string(),
+            ));
         }
+        GateOpType::Custom { .. } => JeffOpKind::Custom,
         GateOpType::PauliProdRotation { .. } => JeffOpKind::Ppr,
     };
 
@@ -312,7 +312,7 @@ fn deserialize_upstream_gate(gate: GateOp<'_>) -> (JeffOpKind, JeffOpPayload) {
         pauli_string,
     });
 
-    (kind, payload)
+    Ok((kind, payload))
 }
 
 fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
@@ -326,11 +326,15 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             QubitOp::MeasureNd => JeffOpKind::QubitMeasureNd,
             QubitOp::Reset => JeffOpKind::QubitReset,
             QubitOp::Gate(gate) => {
-                let (kind, gate_payload) = deserialize_upstream_gate(gate);
+                let (kind, gate_payload) = deserialize_upstream_gate(gate)?;
                 payload = gate_payload;
                 kind
             }
-            _ => JeffOpKind::Custom,
+            _ => {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "unknown JEFF qubit operation variant".to_string(),
+                ));
+            }
         },
         OpType::QubitRegisterOp(qureg_op) => match qureg_op {
             QubitRegisterOp::Alloc => JeffOpKind::QuregAlloc,
@@ -344,7 +348,11 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             QubitRegisterOp::Split => JeffOpKind::QuregSplit,
             QubitRegisterOp::Join => JeffOpKind::QuregJoin,
             QubitRegisterOp::Create => JeffOpKind::QuregCreate,
-            _ => JeffOpKind::Custom,
+            _ => {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "unknown JEFF qubit-register operation variant".to_string(),
+                ));
+            }
         },
         OpType::IntOp(int_op) => match int_op {
             jeff::reader::optype::IntOp::Const1(value) => {
@@ -397,7 +405,11 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             jeff::reader::optype::IntOp::Trunc => JeffOpKind::IntTrunc,
             jeff::reader::optype::IntOp::ToFloatS => JeffOpKind::IntToFloatS,
             jeff::reader::optype::IntOp::ToFloatU => JeffOpKind::IntToFloatU,
-            _ => JeffOpKind::Custom,
+            _ => {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "unknown JEFF integer operation variant".to_string(),
+                ));
+            }
         },
         OpType::IntArrayOp(int_array_op) => match int_array_op {
             jeff::reader::optype::IntArrayOp::ConstArray1(values) => {
@@ -430,12 +442,19 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
                 ));
                 JeffOpKind::IntArrayConst
             }
-            jeff::reader::optype::IntArrayOp::Zero { .. } => JeffOpKind::IntArrayZero,
+            jeff::reader::optype::IntArrayOp::Zero { bits } => {
+                payload = JeffOpPayload::IntegerArrayZero { bits };
+                JeffOpKind::IntArrayZero
+            }
             jeff::reader::optype::IntArrayOp::GetIndex => JeffOpKind::IntArrayGetIndex,
             jeff::reader::optype::IntArrayOp::SetIndex => JeffOpKind::IntArraySetIndex,
             jeff::reader::optype::IntArrayOp::Length => JeffOpKind::IntArrayLength,
             jeff::reader::optype::IntArrayOp::Create => JeffOpKind::IntArrayCreate,
-            _ => JeffOpKind::Custom,
+            _ => {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "unknown JEFF integer-array operation variant".to_string(),
+                ));
+            }
         },
         OpType::FloatOp(float_op) => match float_op {
             jeff::reader::optype::FloatOp::Const32(value) => {
@@ -451,9 +470,9 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             jeff::reader::optype::FloatOp::Mul => JeffOpKind::FloatMul,
             jeff::reader::optype::FloatOp::Div => JeffOpKind::FloatDiv,
             jeff::reader::optype::FloatOp::Pow => JeffOpKind::FloatPow,
-            jeff::reader::optype::FloatOp::Eq
-            | jeff::reader::optype::FloatOp::Lt
-            | jeff::reader::optype::FloatOp::Lte => JeffOpKind::FloatCmp,
+            jeff::reader::optype::FloatOp::Eq => JeffOpKind::FloatEq,
+            jeff::reader::optype::FloatOp::Lt => JeffOpKind::FloatLt,
+            jeff::reader::optype::FloatOp::Lte => JeffOpKind::FloatLte,
             jeff::reader::optype::FloatOp::Sqrt => JeffOpKind::FloatSqrt,
             jeff::reader::optype::FloatOp::Abs => JeffOpKind::FloatAbs,
             jeff::reader::optype::FloatOp::Ceil => JeffOpKind::FloatCeil,
@@ -482,7 +501,11 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             jeff::reader::optype::FloatOp::Trunc => JeffOpKind::FloatTrunc,
             jeff::reader::optype::FloatOp::ToSInt => JeffOpKind::FloatToSInt,
             jeff::reader::optype::FloatOp::ToUInt => JeffOpKind::FloatToUInt,
-            _ => JeffOpKind::FloatConst,
+            _ => {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "unknown JEFF float operation variant".to_string(),
+                ));
+            }
         },
         OpType::FloatArrayOp(float_array_op) => match float_array_op {
             jeff::reader::optype::FloatArrayOp::Const32(values) => {
@@ -497,12 +520,21 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
                 ));
                 JeffOpKind::FloatArrayConst
             }
-            jeff::reader::optype::FloatArrayOp::Zero { .. } => JeffOpKind::FloatArrayZero,
+            jeff::reader::optype::FloatArrayOp::Zero { precision } => {
+                payload = JeffOpPayload::FloatArrayZero {
+                    precision: precision.into(),
+                };
+                JeffOpKind::FloatArrayZero
+            }
             jeff::reader::optype::FloatArrayOp::GetIndex => JeffOpKind::FloatArrayGetIndex,
             jeff::reader::optype::FloatArrayOp::SetIndex => JeffOpKind::FloatArraySetIndex,
             jeff::reader::optype::FloatArrayOp::Length => JeffOpKind::FloatArrayLength,
             jeff::reader::optype::FloatArrayOp::Create => JeffOpKind::FloatArrayCreate,
-            _ => JeffOpKind::Custom,
+            _ => {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "unknown JEFF float-array operation variant".to_string(),
+                ));
+            }
         },
         OpType::ControlFlowOp(control_flow) => match *control_flow {
             ControlFlowOp::Switch(switch) => {
@@ -540,7 +572,11 @@ fn deserialize_upstream_op(op: &UpstreamOperation<'_>) -> JeffResult<JeffOp> {
             };
             JeffOpKind::FuncCall
         }
-        _ => JeffOpKind::Custom,
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(
+                "unknown JEFF operation-family variant".to_string(),
+            ));
+        }
     };
 
     let mut inputs = Vec::new();

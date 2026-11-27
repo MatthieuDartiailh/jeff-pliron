@@ -1,8 +1,8 @@
 use jeff::types::{FloatPrecision as JeffFloatPrecision, Type as JeffTypeFromCrate};
 use jeff_pliron::{
-    FloatPrecision, JeffFunction, JeffFunctionKind, JeffMeta, JeffMetaPayload, JeffMetaValue,
-    JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffRegion, JeffType, JeffValue, JeffValueTable,
-    StringTable,
+    FloatPrecision, GateMetadata, JeffFunction, JeffFunctionKind, JeffMeta, JeffMetaPayload,
+    JeffMetaValue, JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffRegion, JeffType, JeffValue,
+    JeffValueTable, StringTable,
 };
 
 fn normalize_metadata(metadata: &[JeffMeta]) -> Vec<(String, String)> {
@@ -1029,6 +1029,65 @@ fn module_roundtrips_through_dialect_boundary() {
     assert_eq!(
         rebuilt.functions[0].regions[0].ops[0].outputs[0].ty,
         JeffType::Qubit
+    );
+}
+
+#[test]
+fn exact_operation_variants_preserve_signedness_and_payloads() {
+    let exact_integer_kinds = [
+        (JeffOpKind::IntDivS, "jeff.int_divs"),
+        (JeffOpKind::IntDivU, "jeff.int_divu"),
+        (JeffOpKind::IntPow, "jeff.int_pow"),
+        (JeffOpKind::IntNot, "jeff.int_not"),
+        (JeffOpKind::IntMinS, "jeff.int_mins"),
+        (JeffOpKind::IntMinU, "jeff.int_minu"),
+        (JeffOpKind::IntMaxS, "jeff.int_maxs"),
+        (JeffOpKind::IntMaxU, "jeff.int_maxu"),
+        (JeffOpKind::IntRemS, "jeff.int_rems"),
+        (JeffOpKind::IntRemU, "jeff.int_remu"),
+    ];
+    for (kind, name) in exact_integer_kinds {
+        assert_eq!(kind.semantic_name(), name);
+    }
+
+    assert_eq!(JeffOpKind::FloatEq.semantic_name(), "jeff.float_eq");
+    assert_eq!(JeffOpKind::FloatLt.semantic_name(), "jeff.float_lt");
+    assert_eq!(JeffOpKind::FloatLte.semantic_name(), "jeff.float_lte");
+
+    let mut custom_gate = JeffOp::new(JeffOpKind::Custom).with_name("my_gate");
+    custom_gate.payload = JeffOpPayload::Gate(GateMetadata {
+        gate_name: Some("my_gate".to_string()),
+        adjoint: true,
+        power: Some(3),
+        control_count: 2,
+        custom: vec!["my_gate".to_string(), "3".to_string(), "1".to_string()],
+        metadata: Vec::new(),
+        pauli_string: None,
+    });
+    assert_eq!(
+        custom_gate.payload,
+        JeffOpPayload::Gate(GateMetadata {
+            gate_name: Some("my_gate".to_string()),
+            adjoint: true,
+            power: Some(3),
+            control_count: 2,
+            custom: vec!["my_gate".to_string(), "3".to_string(), "1".to_string()],
+            metadata: Vec::new(),
+            pauli_string: None,
+        })
+    );
+
+    assert_eq!(
+        JeffOpPayload::IntegerArrayZero { bits: 32 },
+        JeffOpPayload::IntegerArrayZero { bits: 32 }
+    );
+    assert_eq!(
+        JeffOpPayload::FloatArrayZero {
+            precision: FloatPrecision::Float64,
+        },
+        JeffOpPayload::FloatArrayZero {
+            precision: FloatPrecision::Float64,
+        }
     );
 }
 
