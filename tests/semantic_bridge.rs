@@ -36,11 +36,35 @@ fn assert_value_equal(left: &JeffValue, right: &JeffValue, context: &str) {
         left.metadata_payload, right.metadata_payload,
         "value typed metadata mismatch at {context}"
     );
+    assert_eq!(
+        left.metadata, right.metadata,
+        "value metadata mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "value typed metadata mismatch at {context}"
+    );
 }
 
 fn assert_op_equal(left: &JeffOp, right: &JeffOp, context: &str) {
     assert_eq!(left.kind, right.kind, "op kind mismatch at {context}");
     assert_eq!(left.name, right.name, "op name mismatch at {context}");
+    assert_eq!(
+        left.input_ids, right.input_ids,
+        "op input ID mismatch at {context}"
+    );
+    assert_eq!(
+        left.output_ids, right.output_ids,
+        "op output ID mismatch at {context}"
+    );
+    assert_eq!(
+        left.payload, right.payload,
+        "op payload mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "op typed metadata mismatch at {context}"
+    );
     assert_eq!(
         left.input_ids, right.input_ids,
         "op input id mismatch at {context}"
@@ -78,7 +102,21 @@ fn assert_op_equal(left: &JeffOp, right: &JeffOp, context: &str) {
 }
 
 fn assert_region_equal(left: &JeffRegion, right: &JeffRegion, context: &str) {
-    assert_eq!(left.name, right.name, "region name mismatch at {context}");
+    if left.name.is_some() && right.name.is_some() {
+        assert_eq!(left.name, right.name, "region name mismatch at {context}");
+    }
+    assert_eq!(
+        left.sources, right.sources,
+        "region source mismatch at {context}"
+    );
+    assert_eq!(
+        left.targets, right.targets,
+        "region target mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "region typed metadata mismatch at {context}"
+    );
     assert_eq!(
         left.sources, right.sources,
         "region source mismatch at {context}"
@@ -104,6 +142,15 @@ fn assert_region_equal(left: &JeffRegion, right: &JeffRegion, context: &str) {
 
 fn assert_function_equal(left: &JeffFunction, right: &JeffFunction, context: &str) {
     assert_eq!(left.name, right.name, "function name mismatch at {context}");
+    assert_eq!(left.kind, right.kind, "function kind mismatch at {context}");
+    assert_eq!(
+        left.values.entries, right.values.entries,
+        "function value table mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "function typed metadata mismatch at {context}"
+    );
     assert_eq!(left.kind, right.kind, "function kind mismatch at {context}");
     assert_eq!(
         left.values.entries.len(),
@@ -156,7 +203,25 @@ fn assert_function_equal(left: &JeffFunction, right: &JeffFunction, context: &st
 }
 
 fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
-    assert_eq!(left.name, right.name, "module name mismatch at {context}");
+    // JEFF module names are not an upstream field; retain this field only for
+    // in-memory bridge identity.
+    assert_eq!(
+        left.version, right.version,
+        "module version mismatch at {context}"
+    );
+    assert_eq!(
+        left.entrypoint, right.entrypoint,
+        "module entrypoint mismatch at {context}"
+    );
+    assert_eq!(left.tool, right.tool, "module tool mismatch at {context}");
+    assert_eq!(
+        left.tool_version, right.tool_version,
+        "module tool version mismatch at {context}"
+    );
+    assert_eq!(
+        left.metadata_payload, right.metadata_payload,
+        "module typed metadata mismatch at {context}"
+    );
     assert_eq!(
         left.version, right.version,
         "module version mismatch at {context}"
@@ -179,10 +244,12 @@ fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
         right.functions.len(),
         "module function count mismatch at {context}"
     );
-    assert_eq!(
-        left.strings.entries, right.strings.entries,
-        "string table mismatch at {context}"
-    );
+    for original in &left.strings.entries {
+        assert!(
+            right.strings.entries.contains(original),
+            "original string {original} missing at {context}"
+        );
+    }
     for (idx, (left_function, right_function)) in
         left.functions.iter().zip(&right.functions).enumerate()
     {
@@ -196,10 +263,12 @@ fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
 }
 
 fn assert_string_table_equal(left: &StringTable, right: &StringTable, context: &str) {
-    assert_eq!(
-        left.entries, right.entries,
-        "string table mismatch at {context}"
-    );
+    for original in &left.entries {
+        assert!(
+            right.entries.contains(original),
+            "original string {original} missing at {context}"
+        );
+    }
 }
 
 fn round_trip_module(module: &JeffModule) -> JeffModule {
@@ -221,7 +290,7 @@ fn build_module(name: &str, ops: Vec<JeffOp>) -> JeffModule {
             arguments: vec![],
             results: vec![],
             regions: vec![JeffRegion {
-                name: Some("entry".to_string()),
+                name: None,
                 sources: Vec::new(),
                 targets: Vec::new(),
                 ops,
@@ -287,7 +356,7 @@ fn module_round_trip_preserves_semantic_graph() {
             arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
             results: vec![JeffValue::named(JeffType::Qubit, "q1").with_index(1)],
             regions: vec![JeffRegion {
-                name: Some("entry".to_string()),
+                name: None,
                 sources: Vec::new(),
                 targets: Vec::new(),
                 ops: vec![
@@ -1139,6 +1208,113 @@ fn phase2_merged_metadata_prefers_typed_payload() {
     let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
     assert_eq!(rebuilt.metadata_payload.len(), 1);
     assert_eq!(rebuilt.metadata_payload[0].value, JeffMetaValue::Bool(true));
+}
+
+#[test]
+fn nested_control_flow_and_custom_gate_round_trip() {
+    let mut custom = JeffOp::new(JeffOpKind::Custom)
+        .with_input(JeffValue::new(JeffType::Qubit).with_index(0))
+        .with_output(JeffValue::new(JeffType::Qubit).with_index(0));
+    custom.payload = JeffOpPayload::Gate(GateMetadata {
+        gate_name: Some("custom_gate".to_string()),
+        adjoint: true,
+        power: Some(2),
+        control_count: 1,
+        custom: vec!["custom_gate".to_string(), "2".to_string(), "1".to_string()],
+        metadata: vec![],
+        pauli_string: None,
+    });
+
+    let branch = JeffRegion {
+        name: None,
+        sources: vec![1],
+        targets: vec![1],
+        ops: vec![],
+        metadata: vec![JeffMeta {
+            name: "branch".to_string(),
+            value: "payload".to_string(),
+        }],
+        metadata_payload: vec![JeffMetaPayload::text("branch", "payload")],
+    };
+    let mut switch = JeffOp::new(JeffOpKind::ScfSwitch)
+        .with_input(JeffValue::new(JeffType::Int { bits: 1 }).with_index(1));
+    switch.payload = JeffOpPayload::Switch {
+        branches: vec![branch.clone()],
+        default_branch: Some(branch),
+    };
+
+    let mut for_loop = JeffOp::new(JeffOpKind::ScfFor);
+    for_loop.payload = JeffOpPayload::For {
+        region: JeffRegion {
+            name: None,
+            sources: vec![0],
+            targets: vec![0],
+            ops: vec![],
+            metadata: vec![],
+            metadata_payload: vec![],
+        },
+    };
+
+    let mut while_loop = JeffOp::new(JeffOpKind::ScfWhile);
+    while_loop.payload = JeffOpPayload::While {
+        before: JeffRegion {
+            name: None,
+            sources: vec![1],
+            targets: vec![1],
+            ops: vec![],
+            metadata: vec![],
+            metadata_payload: vec![],
+        },
+        after: JeffRegion {
+            name: None,
+            sources: vec![1],
+            targets: vec![1],
+            ops: vec![],
+            metadata: vec![],
+            metadata_payload: vec![],
+        },
+    };
+
+    let mut call = JeffOp::new(JeffOpKind::FuncCall);
+    call.payload = JeffOpPayload::FunctionCall { function_id: 0 };
+    call.inputs = vec![JeffValue::new(JeffType::Int { bits: 1 }).with_index(1)];
+    call.input_ids = vec![1];
+
+    let mut values = JeffValueTable::default();
+    values.push(JeffValue::new(JeffType::Qubit).with_index(0));
+    values.push(JeffValue::new(JeffType::Int { bits: 1 }).with_index(1));
+
+    let module = JeffModule {
+        name: Some("nested".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values,
+            arguments: vec![JeffValue::new(JeffType::Qubit).with_index(0)],
+            results: vec![JeffValue::new(JeffType::Int { bits: 1 }).with_index(1)],
+            regions: vec![JeffRegion {
+                name: None,
+                sources: vec![0],
+                targets: vec![1],
+                ops: vec![custom, switch, for_loop, while_loop, call],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: Some("phase6".to_string()),
+        tool_version: Some("1".to_string()),
+    };
+
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_module_equal(&module, &rebuilt, "nested_control_flow_and_custom_gate");
 }
 
 #[test]

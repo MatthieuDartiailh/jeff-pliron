@@ -11,3 +11,6 @@ thiserror = "2"
 jeff = { package = "jeff-format", git = "https://github.com/unitaryfoundation/jeff", tag = "jeff-v0.3.1" }
 semver = "1"
 capnp = "0.27.2"
+
+[dev-dependencies]
+sha2 = "0.10"
