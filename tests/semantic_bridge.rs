@@ -1128,6 +1128,147 @@ fn binary_file_serializer_writes_jeff_binary() {
 }
 
 #[test]
+fn module_validation_rejects_snapshot_table_conflicts() {
+    let mut values = JeffValueTable::default();
+    values.push(JeffValue::named(JeffType::Qubit, "q0").with_index(0));
+    let mut op = JeffOp::new(JeffOpKind::IntAdd).with_name("add");
+    op.input_ids = vec![0];
+    op.inputs = vec![JeffValue::named(JeffType::Int { bits: 32 }, "lhs").with_index(0)];
+    let module = JeffModule {
+        name: Some("snapshot_conflict".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values,
+            arguments: vec![],
+            results: vec![],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![],
+                targets: vec![],
+                ops: vec![op],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        module.validate(),
+        Err(jeff_pliron::JeffPlironError::ValueSnapshotMismatch { .. })
+    ));
+}
+
+#[test]
+fn module_validation_rejects_function_shapes_and_payloads() {
+    let declaration = JeffFunction {
+        name: Some("decl".to_string()),
+        kind: Some(JeffFunctionKind::Declaration),
+        values: Default::default(),
+        arguments: vec![],
+        results: vec![],
+        regions: vec![JeffRegion::default()],
+        metadata: vec![],
+        metadata_payload: vec![],
+    };
+    let mut declaration_module = JeffModule {
+        name: Some("bad_shape".to_string()),
+        strings: StringTable::new(),
+        functions: vec![declaration],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        declaration_module.validate(),
+        Err(jeff_pliron::JeffPlironError::InvalidFunctionShape(_))
+    ));
+
+    declaration_module.functions.clear();
+    declaration_module.entrypoint = None;
+    let mut missing_payload = JeffOp::new(JeffOpKind::IntConst).with_name("missing");
+    missing_payload.payload = JeffOpPayload::None;
+    declaration_module.functions.push(JeffFunction {
+        name: Some("main".to_string()),
+        kind: Some(JeffFunctionKind::Definition),
+        values: Default::default(),
+        arguments: vec![],
+        results: vec![],
+        regions: vec![JeffRegion {
+            name: Some("entry".to_string()),
+            sources: vec![],
+            targets: vec![],
+            ops: vec![missing_payload],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+    });
+    declaration_module.entrypoint = Some(0);
+    assert!(matches!(
+        declaration_module.validate(),
+        Err(jeff_pliron::JeffPlironError::InvalidOpPayload { .. })
+    ));
+}
+
+#[test]
+fn module_validation_rejects_representability_limits() {
+    let mut gate = JeffOp::new(JeffOpKind::X).with_name("controlled");
+    gate.payload = JeffOpPayload::Gate(GateMetadata {
+        gate_name: Some("x".to_string()),
+        adjoint: false,
+        power: Some(1),
+        control_count: 256,
+        custom: vec![],
+        metadata: vec![],
+        pauli_string: None,
+    });
+    let module = JeffModule {
+        name: Some("bad_gate".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values: Default::default(),
+            arguments: vec![],
+            results: vec![],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![],
+                targets: vec![],
+                ops: vec![gate],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        module.validate(),
+        Err(jeff_pliron::JeffPlironError::InvalidRepresentability(_, _))
+    ));
+}
+
+#[test]
 fn module_validation_rejects_invalid_value_and_function_references() {
     let mut call = JeffOp::new(JeffOpKind::FuncCall).with_name("call_missing");
     call.payload = JeffOpPayload::FunctionCall { function_id: 99 };

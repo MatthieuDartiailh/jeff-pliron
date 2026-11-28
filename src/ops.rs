@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     attributes::StringTable,
     error::{JeffPlironError, JeffResult},
@@ -586,6 +588,41 @@ impl JeffModule {
     /// and function-call targets without requiring binary conversion or another
     /// dialect.
     pub fn validate(&self) -> JeffResult<()> {
+        if self.functions.len() > u16::MAX as usize {
+            return Err(JeffPlironError::InvalidFunctionShape(format!(
+                "module has {} functions but JEFF supports at most {}",
+                self.functions.len(),
+                u16::MAX
+            )));
+        }
+        if self.strings.entries.len() > u16::MAX as usize {
+            return Err(JeffPlironError::InvalidRepresentability(
+                "module string table".to_string(),
+                format!(
+                    "{} entries exceed JEFF's {} entry limit",
+                    self.strings.entries.len(),
+                    u16::MAX
+                ),
+            ));
+        }
+        if let Some(version) = &self.version
+            && (version.major > u32::MAX as u64
+                || version.minor > u32::MAX as u64
+                || version.patch > u32::MAX as u64)
+        {
+            return Err(JeffPlironError::InvalidRepresentability(
+                "JEFF module version".to_string(),
+                format!("version {version} cannot be represented by u32 fields"),
+            ));
+        }
+        if let Some(entrypoint) = self.entrypoint
+            && u16::try_from(entrypoint).is_err()
+        {
+            return Err(JeffPlironError::InvalidFunctionId {
+                function_id: entrypoint,
+                function_count: self.functions.len(),
+            });
+        }
         if let Some(entrypoint) = self.entrypoint
             && entrypoint as usize >= self.functions.len()
         {
@@ -594,12 +631,59 @@ impl JeffModule {
                 function_count: self.functions.len(),
             });
         }
+        if self.entrypoint.is_none() && !self.functions.is_empty() {
+            // A None entrypoint is accepted for compatibility and is normalized
+            // to the first function by serialization.
+        }
 
         for (function_id, function) in self.functions.iter().enumerate() {
             let function_name = function
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("func{function_id}"));
+
+            if function.values.entries.len() > u32::MAX as usize {
+                return Err(JeffPlironError::InvalidRepresentability(
+                    "JEFF function value table".to_string(),
+                    format!(
+                        "{} values exceed JEFF's {} value limit",
+                        function.values.entries.len(),
+                        u32::MAX
+                    ),
+                ));
+            }
+            let effective_kind = match function.kind {
+                Some(kind) => kind,
+                None => {
+                    if function.regions.is_empty() {
+                        JeffFunctionKind::Declaration
+                    } else {
+                        JeffFunctionKind::Definition
+                    }
+                }
+            };
+            match effective_kind {
+                JeffFunctionKind::Declaration => {
+                    if !function.regions.is_empty() {
+                        return Err(JeffPlironError::InvalidFunctionShape(format!(
+                            "declaration {function_name} contains regions"
+                        )));
+                    }
+                    if !function.values.entries.is_empty() {
+                        return Err(JeffPlironError::InvalidFunctionShape(format!(
+                            "declaration {function_name} contains a value table"
+                        )));
+                    }
+                }
+                JeffFunctionKind::Definition => {
+                    if function.regions.len() != 1 {
+                        return Err(JeffPlironError::InvalidFunctionShape(format!(
+                            "definition {function_name} has {} regions; JEFF requires exactly one",
+                            function.regions.len()
+                        )));
+                    }
+                }
+            }
 
             for (value_id, value) in function.values.entries.iter().enumerate() {
                 if let Some(index) = value.index
@@ -620,6 +704,8 @@ impl JeffModule {
                     return Err(JeffPlironError::InvalidType(value.ty.to_string()));
                 }
             }
+            validate_function_argument_value_snapshot(function, &function_name)?;
+            validate_inferred_value_snapshots(function, &function_name)?;
 
             for region in &function.regions {
                 validate_jeff_region(region, function, &function_name, self.functions.len())?;
@@ -629,8 +715,113 @@ impl JeffModule {
     }
 }
 
+fn validate_function_argument_value_snapshot(
+    function: &JeffFunction,
+    function_name: &str,
+) -> JeffResult<()> {
+    if function.values.entries.is_empty() {
+        return Ok(());
+    }
+
+    for value in function.arguments.iter().chain(&function.results) {
+        if let Some(index) = value.index {
+            let Some(table_value) = function.values.entries.get(index) else {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: index,
+                    reason: "argument/result ID is outside the canonical value table".to_string(),
+                });
+            };
+            if table_value.ty != value.ty {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: index,
+                    reason: format!(
+                        "argument/result type {} conflicts with table type {}",
+                        value.ty, table_value.ty
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_inferred_value_snapshots(
+    function: &JeffFunction,
+    function_name: &str,
+) -> JeffResult<()> {
+    if !function.values.entries.is_empty() {
+        return Ok(());
+    }
+
+    let mut inferred_types = HashMap::<usize, JeffType>::new();
+    let mut visit_value = |value: &JeffValue| -> JeffResult<()> {
+        if let Some(index) = value.index {
+            if let Some(existing) = inferred_types.get(&index)
+                && existing != &value.ty
+            {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: index,
+                    reason: format!(
+                        "inferred snapshots use conflicting types {} and {}",
+                        existing, value.ty
+                    ),
+                });
+            }
+            inferred_types.insert(index, value.ty.clone());
+        }
+        Ok(())
+    };
+
+    for value in function.arguments.iter().chain(&function.results) {
+        visit_value(value)?;
+    }
+    for region in &function.regions {
+        validate_inferred_region_snapshots(region, &mut visit_value)?;
+    }
+    Ok(())
+}
+
+fn validate_inferred_region_snapshots(
+    region: &JeffRegion,
+    visit_value: &mut impl FnMut(&JeffValue) -> JeffResult<()>,
+) -> JeffResult<()> {
+    for op in &region.ops {
+        for value in op.inputs.iter().chain(&op.outputs) {
+            visit_value(value)?;
+        }
+        match &op.payload {
+            JeffOpPayload::Switch {
+                branches,
+                default_branch,
+            } => {
+                for branch in branches {
+                    validate_inferred_region_snapshots(branch, visit_value)?;
+                }
+                if let Some(default) = default_branch {
+                    validate_inferred_region_snapshots(default, visit_value)?;
+                }
+            }
+            JeffOpPayload::For { region } => {
+                validate_inferred_region_snapshots(region, visit_value)?;
+            }
+            JeffOpPayload::While { before, after } => {
+                validate_inferred_region_snapshots(before, visit_value)?;
+                validate_inferred_region_snapshots(after, visit_value)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn jeff_function_value_count(function: &JeffFunction) -> usize {
-    let mut count = function.values.entries.len();
+    if !function.values.entries.is_empty() {
+        return function.values.entries.len();
+    }
+    let mut count = 0usize;
     for value in function.arguments.iter().chain(&function.results) {
         if let Some(index) = value.index {
             count = count.max(index + 1);
@@ -677,12 +868,314 @@ fn region_value_count(region: &JeffRegion, mut count: usize) -> usize {
     count
 }
 
+fn validate_op_payload(op: &JeffOp, _function_name: &str) -> JeffResult<()> {
+    let kind = op.kind.semantic_name();
+    if matches!(
+        op.kind,
+        JeffOpKind::GPhase
+            | JeffOpKind::I
+            | JeffOpKind::X
+            | JeffOpKind::Y
+            | JeffOpKind::Z
+            | JeffOpKind::S
+            | JeffOpKind::T
+            | JeffOpKind::R1
+            | JeffOpKind::Rx
+            | JeffOpKind::Ry
+            | JeffOpKind::Rz
+            | JeffOpKind::H
+            | JeffOpKind::U
+            | JeffOpKind::Swap
+            | JeffOpKind::Custom
+            | JeffOpKind::Ppr
+    ) && let JeffOpPayload::Gate(gate) = &op.payload
+    {
+        if gate.control_count > u8::MAX as usize {
+            return Err(JeffPlironError::InvalidRepresentability(
+                "JEFF gate control count".to_string(),
+                gate.control_count.to_string(),
+            ));
+        }
+        if let Some(power) = gate.power
+            && !(0..=u8::MAX as i32).contains(&power)
+        {
+            return Err(JeffPlironError::InvalidRepresentability(
+                "JEFF gate power".to_string(),
+                power.to_string(),
+            ));
+        }
+    }
+    match op.kind {
+        JeffOpKind::IntConst => {
+            if !matches!(op.payload, JeffOpPayload::IntegerConstant(_)) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "integer constant payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::IntArrayConst => {
+            if !matches!(op.payload, JeffOpPayload::IntegerArrayConstant(_)) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "integer-array constant payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::IntArrayZero => {
+            if !matches!(op.payload, JeffOpPayload::IntegerArrayZero { .. }) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "integer-array zero bit-width payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::FloatConst => {
+            if !matches!(op.payload, JeffOpPayload::FloatConstant(_)) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "float constant payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::FloatArrayConst => {
+            if !matches!(op.payload, JeffOpPayload::FloatArrayConstant(_)) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "float-array constant payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::FloatArrayZero => {
+            if !matches!(op.payload, JeffOpPayload::FloatArrayZero { .. }) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "float-array zero precision payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::FuncCall => {
+            let Some(function_id) = (match &op.payload {
+                JeffOpPayload::FunctionCall { function_id } => Some(*function_id),
+                _ => None,
+            }) else {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "function-call target payload is required".to_string(),
+                });
+            };
+            if u16::try_from(function_id).is_err() {
+                return Err(JeffPlironError::InvalidRepresentability(
+                    "JEFF function call target".to_string(),
+                    format!("{function_id} cannot be represented by u16"),
+                ));
+            }
+        }
+        JeffOpKind::ScfSwitch => {
+            if !matches!(op.payload, JeffOpPayload::Switch { .. }) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "switch branch payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::ScfFor => {
+            if !matches!(op.payload, JeffOpPayload::For { .. }) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "for-loop region payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::ScfWhile => {
+            if !matches!(op.payload, JeffOpPayload::While { .. }) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "while-loop before/after payload is required".to_string(),
+                });
+            }
+        }
+        JeffOpKind::Custom | JeffOpKind::Ppr => {
+            let Some(gate) = (match &op.payload {
+                JeffOpPayload::Gate(gate) => Some(gate),
+                _ => None,
+            }) else {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "gate payload is required".to_string(),
+                });
+            };
+            if gate.control_count > u8::MAX as usize {
+                return Err(JeffPlironError::InvalidRepresentability(
+                    "JEFF gate control count".to_string(),
+                    gate.control_count.to_string(),
+                ));
+            }
+            if let Some(power) = gate.power
+                && !(0..=u8::MAX as i32).contains(&power)
+            {
+                return Err(JeffPlironError::InvalidRepresentability(
+                    "JEFF gate power".to_string(),
+                    power.to_string(),
+                ));
+            }
+            if op.kind == JeffOpKind::Custom {
+                if gate.custom.is_empty() && gate.gate_name.is_none() {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "custom gate name is required".to_string(),
+                    });
+                }
+                if !gate.custom.is_empty() && gate.custom.len() != 3 {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "custom gate payload must contain name, qubit count, and parameter count".to_string(),
+                    });
+                }
+                if gate.custom.len() >= 2 && gate.custom[1].parse::<u8>().is_err() {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "custom gate qubit count is not u8".to_string(),
+                    });
+                }
+                if gate.custom.len() >= 3 && gate.custom[2].parse::<u8>().is_err() {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "custom gate parameter count is not u8".to_string(),
+                    });
+                }
+            }
+            if op.kind == JeffOpKind::Ppr {
+                let paulis = gate
+                    .pauli_string
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches("PauliString(")
+                    .trim_end_matches(')');
+                if paulis.is_empty() {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "PPR Pauli string is required".to_string(),
+                    });
+                }
+                if paulis.len() > u32::MAX as usize {
+                    return Err(JeffPlironError::InvalidRepresentability(
+                        "JEFF PPR Pauli string".to_string(),
+                        "Pauli string exceeds u32 length".to_string(),
+                    ));
+                }
+                if paulis
+                    .chars()
+                    .any(|pauli| !matches!(pauli, 'I' | 'X' | 'Y' | 'Z'))
+                {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "PPR Pauli string contains an invalid operator".to_string(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let representable_value_count = op.inputs.len().max(op.outputs.len());
+    if representable_value_count > u32::MAX as usize {
+        return Err(JeffPlironError::InvalidRepresentability(
+            "JEFF operation boundary".to_string(),
+            format!("{representable_value_count} ports exceed u32"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_op_snapshot(
+    op: &JeffOp,
+    function: &JeffFunction,
+    function_name: &str,
+    outputs: bool,
+) -> JeffResult<()> {
+    let ids = if outputs {
+        &op.output_ids
+    } else {
+        &op.input_ids
+    };
+    let snapshots = if outputs { &op.outputs } else { &op.inputs };
+    if !ids.is_empty() && ids.len() != snapshots.len() {
+        return Err(JeffPlironError::ValueSnapshotMismatch {
+            function: function_name.to_string(),
+            value_id: 0,
+            reason: format!(
+                "{} ID count {} does not match snapshot count {}",
+                if outputs { "output" } else { "input" },
+                ids.len(),
+                snapshots.len()
+            ),
+        });
+    }
+
+    let value_count = jeff_function_value_count(function);
+    for (position, snapshot) in snapshots.iter().enumerate() {
+        let id = if !ids.is_empty() {
+            Some(ids[position])
+        } else {
+            snapshot.index
+        };
+        if let Some(id) = id {
+            if id >= value_count {
+                return Err(JeffPlironError::InvalidValueId {
+                    function: function_name.to_string(),
+                    value_id: id,
+                    value_count,
+                });
+            }
+            if !ids.is_empty()
+                && let Some(snapshot_id) = snapshot.index
+                && snapshot_id != id
+            {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: id,
+                    reason: format!(
+                        "{} snapshot index {snapshot_id} conflicts with authoritative ID {id}",
+                        if outputs { "output" } else { "input" }
+                    ),
+                });
+            }
+            if let Some(table_value) = function.values.entries.get(id)
+                && table_value.ty != snapshot.ty
+            {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: id,
+                    reason: format!(
+                        "{} snapshot type {} conflicts with table type {}",
+                        if outputs { "output" } else { "input" },
+                        snapshot.ty,
+                        table_value.ty
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_jeff_region(
     region: &JeffRegion,
     function: &JeffFunction,
     function_name: &str,
     function_count: usize,
 ) -> JeffResult<()> {
+    if region.sources.len() > u32::MAX as usize
+        || region.targets.len() > u32::MAX as usize
+        || region.ops.len() > u32::MAX as usize
+    {
+        return Err(JeffPlironError::InvalidRepresentability(
+            "JEFF region".to_string(),
+            "sources, targets, or operations exceed u32 limits".to_string(),
+        ));
+    }
     let value_count = jeff_function_value_count(function);
     for id in region.sources.iter().chain(&region.targets) {
         if *id >= value_count {
@@ -695,6 +1188,16 @@ fn validate_jeff_region(
     }
 
     for op in &region.ops {
+        if op.inputs.len() > u32::MAX as usize || op.outputs.len() > u32::MAX as usize {
+            return Err(JeffPlironError::InvalidRepresentability(
+                "JEFF operation boundary".to_string(),
+                "input or output port count exceeds u32".to_string(),
+            ));
+        }
+        validate_op_payload(op, function_name)?;
+        validate_op_snapshot(op, function, function_name, false)?;
+        validate_op_snapshot(op, function, function_name, true)?;
+
         for value in op.inputs.iter().chain(&op.outputs) {
             if !value.ty.validate() {
                 return Err(JeffPlironError::InvalidType(value.ty.to_string()));

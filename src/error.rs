@@ -33,6 +33,24 @@ pub enum JeffPlironError {
     InvalidMetadataPayload { name: String, reason: String },
     #[error("invalid JEFF type: {0}")]
     InvalidType(String),
+    #[error("invalid JEFF function shape: {0}")]
+    InvalidFunctionShape(String),
+    #[error("invalid JEFF operation payload for {kind}: {reason}")]
+    InvalidOpPayload { kind: String, reason: String },
+    #[error("JEFF value snapshot mismatch in function {function} at id {value_id}: {reason}")]
+    ValueSnapshotMismatch {
+        function: String,
+        value_id: usize,
+        reason: String,
+    },
+    #[error("JEFF value {value_id} is not representable by {field}: {reason}")]
+    UnrepresentableValue {
+        value_id: usize,
+        field: String,
+        reason: String,
+    },
+    #[error("JEFF representability error in {0}: {1}")]
+    InvalidRepresentability(String, String),
 }
 
 pub type JeffResult<T> = Result<T, JeffPlironError>;

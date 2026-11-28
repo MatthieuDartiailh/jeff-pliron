@@ -736,9 +736,9 @@ fn build_gate(
     strings: &mut StringTable,
 ) -> JeffResult<()> {
     if let JeffOpPayload::Gate(gate_metadata) = payload {
-        gate.set_control_qubits(gate_metadata.control_count.min(u8::MAX as usize) as u8);
+        gate.set_control_qubits(gate_metadata.control_count as u8);
         gate.set_adjoint(gate_metadata.adjoint);
-        gate.set_power(gate_metadata.power.unwrap_or(1).clamp(0, u8::MAX as i32) as u8);
+        gate.set_power(gate_metadata.power.unwrap_or(1) as u8);
 
         match kind {
             JeffOpKind::Custom => {
@@ -752,12 +752,22 @@ fn build_gate(
                 let num_qubits = gate_metadata
                     .custom
                     .get(1)
-                    .and_then(|v| v.parse().ok())
+                    .map(|v| v.parse::<u8>())
+                    .transpose()
+                    .map_err(|_| JeffPlironError::InvalidOpPayload {
+                        kind: kind.semantic_name().to_string(),
+                        reason: "custom gate qubit count is not u8".to_string(),
+                    })?
                     .unwrap_or(0);
                 let num_params = gate_metadata
                     .custom
                     .get(2)
-                    .and_then(|v| v.parse().ok())
+                    .map(|v| v.parse::<u8>())
+                    .transpose()
+                    .map_err(|_| JeffPlironError::InvalidOpPayload {
+                        kind: kind.semantic_name().to_string(),
+                        reason: "custom gate parameter count is not u8".to_string(),
+                    })?
                     .unwrap_or(0);
                 let mut custom = gate.init_custom();
                 custom.set_name(strings.intern(name) as u16);
@@ -993,7 +1003,13 @@ fn build_instruction(
         }
         JeffOpKind::FuncCall => {
             if let JeffOpPayload::FunctionCall { function_id } = &op.payload {
-                instruction.init_func().set_func_call(*function_id as u16);
+                let function_id = u16::try_from(*function_id).map_err(|_| {
+                    JeffPlironError::InvalidRepresentability(
+                        "JEFF function call target".to_string(),
+                        format!("{function_id} cannot be represented by u16"),
+                    )
+                })?;
+                instruction.init_func().set_func_call(function_id);
             } else {
                 return Err(JeffPlironError::UnsupportedOp(
                     "function call JEFF operation has no target".to_string(),
