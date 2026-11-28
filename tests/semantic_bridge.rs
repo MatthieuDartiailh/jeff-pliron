@@ -1,3 +1,4 @@
+use jeff::reader::ReadJeff;
 use jeff::types::{FloatPrecision as JeffFloatPrecision, Type as JeffTypeFromCrate};
 use jeff_pliron::{
     FloatPrecision, GateMetadata, JeffFunction, JeffFunctionKind, JeffMeta, JeffMetaPayload,
@@ -1030,6 +1031,75 @@ fn module_roundtrips_through_dialect_boundary() {
         rebuilt.functions[0].regions[0].ops[0].outputs[0].ty,
         JeffType::Qubit
     );
+}
+
+#[test]
+fn binary_serializer_emits_upstream_readable_jeff() {
+    let mut strings = StringTable::new();
+    strings.intern("demo");
+
+    let module = JeffModule {
+        name: Some("demo".to_string()),
+        strings,
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values: {
+                let mut values = JeffValueTable::default();
+                values.push(JeffValue::named(JeffType::Qubit, "q0").with_index(0));
+                values.push(JeffValue::named(JeffType::Int { bits: 1 }, "c0").with_index(1));
+                values
+            },
+            arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
+            results: vec![JeffValue::named(JeffType::Int { bits: 1 }, "c0").with_index(1)],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![0],
+                targets: vec![1],
+                ops: vec![
+                    JeffOp::new(JeffOpKind::QubitMeasure)
+                        .with_name("measure")
+                        .with_input(JeffValue::named(JeffType::Qubit, "q0").with_index(0))
+                        .with_output(
+                            JeffValue::named(JeffType::Int { bits: 1 }, "c0").with_index(1),
+                        ),
+                ],
+                metadata: Vec::new(),
+                metadata_payload: Vec::new(),
+            }],
+            metadata: vec![JeffMeta {
+                name: "function.kind".to_string(),
+                value: "definition".to_string(),
+            }],
+            metadata_payload: Vec::new(),
+        }],
+        metadata: vec![JeffMeta {
+            name: "module.kind".to_string(),
+            value: "demo".to_string(),
+        }],
+        metadata_payload: Vec::new(),
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: Some("jeff-pliron".to_string()),
+        tool_version: Some("0.1.0".to_string()),
+    };
+
+    let bytes = jeff_pliron::serialize_to_bytes(&module).expect("module should serialize");
+    let upstream = jeff::Jeff::read(bytes.as_slice()).expect("JEFF bytes should parse");
+    assert_eq!(upstream.module().function_count(), 1);
+    assert_eq!(upstream.module().entrypoint_id(), 0);
+
+    let rebuilt =
+        jeff_pliron::deserialize_from_bytes(&bytes).expect("JEFF bytes should deserialize");
+    rebuilt
+        .validate()
+        .expect("serialized binary should have valid graph references");
+    assert_eq!(rebuilt.functions.len(), 1);
+    assert_eq!(
+        rebuilt.functions[0].kind,
+        Some(JeffFunctionKind::Definition)
+    );
+    assert_eq!(rebuilt.functions[0].values.entries.len(), 2);
 }
 
 #[test]

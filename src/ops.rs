@@ -8,7 +8,7 @@ use pliron::derive::pliron_op;
 pub type JeffValueId = usize;
 pub type JeffFunctionId = u32;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JeffOpKind {
     QubitAlloc,
     QubitFree,

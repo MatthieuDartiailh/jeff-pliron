@@ -166,7 +166,10 @@ fn example_module_round_trips_through_pliron_dialect() {
         "module should contain at least one function"
     );
 
-    let roundtrip = serialize_jeff_module(&lowered).expect("lowered module should serialize back");
+    let roundtrip_bytes =
+        serialize_jeff_module(&lowered).expect("lowered module should serialize back");
+    let roundtrip = jeff_pliron::deserialize_from_bytes(&roundtrip_bytes)
+        .expect("serialized JEFF bytes should deserialize");
     assert_module_equal(&lowered, &roundtrip, "module round-trip comparison");
     assert_eq!(roundtrip.functions.len(), lowered.functions.len());
     assert_eq!(roundtrip.functions[0].name, lowered.functions[0].name);

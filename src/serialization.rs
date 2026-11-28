@@ -1,9 +1,13 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use crate::{
-    attributes::StringTable,
-    error::JeffResult,
-    ops::{JeffFunction, JeffModule, JeffOp, JeffRegion, JeffValue},
+    attributes::{JeffMeta, JeffMetaPayload, JeffMetaValue, StringTable},
+    error::{JeffPlironError, JeffResult},
+    ops::{
+        JeffFloatArrayConstant, JeffFloatConstant, JeffFunction, JeffFunctionKind,
+        JeffIntegerArrayConstant, JeffIntegerConstant, JeffModule, JeffOp, JeffOpKind,
+        JeffOpPayload, JeffRegion, JeffValue,
+    },
     types::JeffType,
 };
 
@@ -138,13 +142,1211 @@ pub fn serialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
     Ok(lowered)
 }
 
-pub fn serialize_jeff_module(module: &JeffModule) -> JeffResult<JeffModule> {
-    Ok(module.clone())
+pub fn serialize_jeff_module(module: &JeffModule) -> JeffResult<Vec<u8>> {
+    serialize_to_bytes(module)
+}
+
+pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
+    module.validate()?;
+    let mut strings = collect_strings(module);
+
+    let mut message = capnp::message::Builder::new_default();
+    let mut root = message.init_root::<jeff::jeff_capnp::module::Builder>();
+
+    let version = module.version.clone().unwrap_or(jeff::SCHEMA_VERSION);
+    root.set_version(version.major as u32);
+    root.set_version_minor(version.minor as u32);
+    root.set_version_patch(version.patch as u32);
+    root.set_entrypoint(u16::try_from(module.entrypoint.unwrap_or(0)).map_err(|_| {
+        JeffPlironError::InvalidFunctionId {
+            function_id: module.entrypoint.unwrap_or(0),
+            function_count: module.functions.len(),
+        }
+    })?);
+
+    if let Some(tool) = &module.tool {
+        root.set_tool(tool.as_str());
+    }
+    if let Some(tool_version) = &module.tool_version {
+        root.set_tool_version(tool_version.as_str());
+    }
+
+    {
+        let mut raw_strings = root.reborrow().init_strings(strings.entries.len() as u32);
+        for (index, value) in strings.entries.iter().enumerate() {
+            raw_strings.set(index as u32, value.as_str());
+        }
+    }
+
+    build_metadata_list(
+        root.reborrow()
+            .init_metadata(module.metadata_payload.len().max(module.metadata.len()) as u32),
+        &mut strings,
+        &module.metadata,
+        &module.metadata_payload,
+    )?;
+
+    {
+        let mut raw_functions = root
+            .reborrow()
+            .init_functions(module.functions.len() as u32);
+        for (function_index, function) in module.functions.iter().enumerate() {
+            build_function(
+                raw_functions.reborrow().get(function_index as u32),
+                function,
+                function_index,
+                &mut strings,
+            )?;
+        }
+    }
+
+    let mut bytes = Vec::new();
+    capnp::serialize::write_message(&mut bytes, &message)
+        .map_err(|error| JeffPlironError::SerializationFailed(error.to_string()))?;
+    Ok(bytes)
 }
 
 pub fn serialize_to_file(module: &JeffModule, path: impl AsRef<Path>) -> JeffResult<()> {
-    let rendered = serialize_module(module)?;
-    fs::write(path, format!("{rendered:#?}"))?;
+    fs::write(path, serialize_to_bytes(module)?)?;
+    Ok(())
+}
+
+fn collect_strings(module: &JeffModule) -> StringTable {
+    let mut strings = serialize_string_table(&module.strings).unwrap_or_default();
+
+    for function in &module.functions {
+        if let Some(name) = &function.name {
+            strings.intern(name);
+        }
+        collect_metadata_strings(&mut strings, &function.metadata, &function.metadata_payload);
+        for region in &function.regions {
+            collect_region_strings(&mut strings, region);
+        }
+    }
+
+    collect_metadata_strings(&mut strings, &module.metadata, &module.metadata_payload);
+    strings
+}
+
+fn collect_region_strings(strings: &mut StringTable, region: &JeffRegion) {
+    collect_metadata_strings(strings, &region.metadata, &region.metadata_payload);
+    for op in &region.ops {
+        collect_metadata_strings(strings, &op.metadata, &op.metadata_payload);
+        match &op.payload {
+            JeffOpPayload::Gate(gate) => {
+                if let Some(name) = &gate.gate_name {
+                    strings.intern(name);
+                }
+                if let Some(name) = gate.custom.first() {
+                    strings.intern(name);
+                }
+                collect_metadata_strings(strings, &gate.metadata, &[]);
+            }
+            JeffOpPayload::Switch {
+                branches,
+                default_branch,
+            } => {
+                for branch in branches {
+                    collect_region_strings(strings, branch);
+                }
+                if let Some(branch) = default_branch {
+                    collect_region_strings(strings, branch);
+                }
+            }
+            JeffOpPayload::For { region } => collect_region_strings(strings, region),
+            JeffOpPayload::While { before, after } => {
+                collect_region_strings(strings, before);
+                collect_region_strings(strings, after);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_metadata_strings(
+    strings: &mut StringTable,
+    metadata: &[JeffMeta],
+    payload: &[JeffMetaPayload],
+) {
+    for entry in metadata {
+        strings.intern(entry.name.clone());
+    }
+    for entry in payload {
+        strings.intern(entry.name.clone());
+    }
+}
+
+fn build_metadata_list(
+    mut list: capnp::struct_list::Builder<'_, jeff::jeff_capnp::meta::Owned>,
+    strings: &mut StringTable,
+    metadata: &[JeffMeta],
+    payload: &[JeffMetaPayload],
+) -> JeffResult<()> {
+    let mut entries = Vec::<(String, Option<JeffMetaValue>)>::new();
+    for entry in payload {
+        entries.push((entry.name.clone(), Some(entry.value.clone())));
+    }
+    for entry in metadata {
+        if !entries.iter().any(|(name, _)| name == &entry.name) {
+            entries.push((
+                entry.name.clone(),
+                Some(JeffMetaValue::Text(entry.value.clone())),
+            ));
+        }
+    }
+
+    if entries.len() > list.len() as usize {
+        return Err(JeffPlironError::SerializationFailed(format!(
+            "metadata entry count {} exceeds allocated list size {}",
+            entries.len(),
+            list.len()
+        )));
+    }
+
+    for (index, (name, value)) in entries.iter().enumerate() {
+        let mut entry = list.reborrow().get(index as u32);
+        entry.set_name(strings.intern(name.clone()) as u16);
+        if let Some(value) = value {
+            build_meta_value(entry.reborrow().init_value(), value)?;
+        }
+    }
+    Ok(())
+}
+
+fn build_meta_value(
+    pointer: capnp::any_pointer::Builder<'_>,
+    value: &JeffMetaValue,
+) -> JeffResult<()> {
+    match value {
+        JeffMetaValue::Text(text) => {
+            let mut builder = pointer.initn_as::<capnp::text::Builder>(text.len() as u32);
+            builder.push_str(text);
+        }
+        JeffMetaValue::Bytes(bytes) => {
+            let builder = pointer.initn_as::<capnp::data::Builder>(bytes.len() as u32);
+            builder.copy_from_slice(bytes);
+        }
+        JeffMetaValue::Bool(value) => {
+            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<bool>>(1);
+            list.set(0, *value);
+        }
+        JeffMetaValue::I64(value) => {
+            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<i64>>(1);
+            list.set(0, *value);
+        }
+        JeffMetaValue::U64(value) => {
+            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<u64>>(1);
+            list.set(0, *value);
+        }
+        JeffMetaValue::F32(value) => {
+            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<f32>>(1);
+            list.set(0, f32::from_bits(*value));
+        }
+        JeffMetaValue::F64(value) => {
+            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<f64>>(1);
+            list.set(0, f64::from_bits(*value));
+        }
+        JeffMetaValue::Null => {}
+        JeffMetaValue::Unsupported(reason) => {
+            let mut builder = pointer.initn_as::<capnp::text::Builder>(reason.len() as u32);
+            builder.push_str(reason);
+        }
+    }
+    Ok(())
+}
+
+fn build_function(
+    mut raw_function: jeff::jeff_capnp::function::Builder<'_>,
+    function: &JeffFunction,
+    function_index: usize,
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    let name = function
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("func{function_index}"));
+    raw_function.set_name(strings.intern(name) as u16);
+    build_metadata_list(
+        raw_function
+            .reborrow()
+            .init_metadata(function.metadata_payload.len().max(function.metadata.len()) as u32),
+        strings,
+        &function.metadata,
+        &function.metadata_payload,
+    )?;
+
+    let kind = function.kind.unwrap_or({
+        if function.regions.is_empty() {
+            JeffFunctionKind::Declaration
+        } else {
+            JeffFunctionKind::Definition
+        }
+    });
+
+    match kind {
+        JeffFunctionKind::Declaration => {
+            let mut declaration = raw_function.init_declaration();
+            let mut inputs = declaration
+                .reborrow()
+                .init_inputs(function.arguments.len() as u32);
+            for (index, value) in function.arguments.iter().enumerate() {
+                build_value(inputs.reborrow().get(index as u32), value, strings)?;
+            }
+            let mut outputs = declaration
+                .reborrow()
+                .init_outputs(function.results.len() as u32);
+            for (index, value) in function.results.iter().enumerate() {
+                build_value(outputs.reborrow().get(index as u32), value, strings)?;
+            }
+        }
+        JeffFunctionKind::Definition => {
+            let prepared = prepare_function_values(function);
+            let mut definition = raw_function.init_definition();
+            {
+                let mut raw_values = definition.reborrow().init_values(prepared.len() as u32);
+                for (index, value) in prepared.iter().enumerate() {
+                    build_value(raw_values.reborrow().get(index as u32), value, strings)?;
+                }
+            }
+
+            let mut body = definition.reborrow().init_body();
+            let region = function.regions.first().cloned().unwrap_or_default();
+            let mut sources = region.sources.clone();
+            if sources.is_empty() {
+                sources = function
+                    .arguments
+                    .iter()
+                    .filter_map(|value| value.index)
+                    .collect();
+            }
+            let mut targets = region.targets.clone();
+            if targets.is_empty() {
+                targets = function
+                    .results
+                    .iter()
+                    .filter_map(|value| value.index)
+                    .collect();
+            }
+            build_region(
+                body.reborrow(),
+                &region,
+                &sources,
+                &targets,
+                &prepared,
+                strings,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+fn prepare_function_values(function: &JeffFunction) -> Vec<JeffValue> {
+    let mut values: Vec<JeffValue> = Vec::new();
+    let mut placed_names = HashMap::<String, usize>::new();
+
+    let mut place = |value: &JeffValue| -> usize {
+        if let Some(index) = value.index {
+            if index >= values.len() {
+                values.resize(
+                    index + 1,
+                    JeffValue {
+                        ty: value.ty.clone(),
+                        name: None,
+                        index: Some(index),
+                        metadata: Vec::new(),
+                        metadata_payload: Vec::new(),
+                    },
+                );
+            }
+            values[index] = value.clone();
+            if values[index].index.is_none() {
+                values[index].index = Some(index);
+            }
+            if let Some(name) = &value.name {
+                placed_names.entry(name.clone()).or_insert(index);
+            }
+            return index;
+        }
+        if let Some(name) = &value.name
+            && let Some(&index) = placed_names.get(name)
+        {
+            return index;
+        }
+        let index = values.len();
+        let mut placed = value.clone();
+        placed.index = Some(index);
+        values.push(placed);
+        if let Some(name) = &value.name {
+            placed_names.entry(name.clone()).or_insert(index);
+        }
+        index
+    };
+
+    for value in &function.values.entries {
+        place(value);
+    }
+    for value in &function.arguments {
+        place(value);
+    }
+    for value in &function.results {
+        place(value);
+    }
+    for region in &function.regions {
+        place_region_values(region, &mut place);
+    }
+
+    for (index, value) in values.iter_mut().enumerate() {
+        if value.index.is_none() {
+            value.index = Some(index);
+        }
+    }
+    values
+}
+
+fn place_region_values(region: &JeffRegion, place: &mut impl FnMut(&JeffValue) -> usize) {
+    for op in &region.ops {
+        for value in op.inputs.iter().chain(&op.outputs) {
+            place(value);
+        }
+        match &op.payload {
+            JeffOpPayload::Switch {
+                branches,
+                default_branch,
+            } => {
+                for branch in branches {
+                    place_region_values(branch, place);
+                }
+                if let Some(branch) = default_branch {
+                    place_region_values(branch, place);
+                }
+            }
+            JeffOpPayload::For { region } => place_region_values(region, place),
+            JeffOpPayload::While { before, after } => {
+                place_region_values(before, place);
+                place_region_values(after, place);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn build_value(
+    mut raw_value: jeff::jeff_capnp::value::Builder<'_>,
+    value: &JeffValue,
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    build_type(raw_value.reborrow().init_type(), &value.ty)?;
+    build_metadata_list(
+        raw_value
+            .reborrow()
+            .init_metadata(value.metadata_payload.len().max(value.metadata.len()) as u32),
+        strings,
+        &value.metadata,
+        &value.metadata_payload,
+    )
+}
+
+fn build_type(mut raw_type: jeff::jeff_capnp::type_::Builder<'_>, ty: &JeffType) -> JeffResult<()> {
+    match ty {
+        JeffType::Qubit => raw_type.set_qubit(()),
+        JeffType::Qureg { length } => {
+            let mut qureg = raw_type.init_qureg();
+            match length {
+                Some(length) => qureg.set_static(*length),
+                None => qureg.set_dynamic(()),
+            }
+        }
+        JeffType::Int { bits } => raw_type.set_int(*bits),
+        JeffType::IntArray { bits, length } => {
+            let mut array = raw_type.init_int_array();
+            array.set_bitwidth(*bits);
+            let mut array_length = array.init_length();
+            match length {
+                Some(length) => array_length.set_static(*length),
+                None => array_length.set_dynamic(()),
+            }
+        }
+        JeffType::Float { precision } => {
+            raw_type.set_float(match precision {
+                crate::types::FloatPrecision::Float32 => jeff::jeff_capnp::FloatPrecision::Float32,
+                crate::types::FloatPrecision::Float64 => jeff::jeff_capnp::FloatPrecision::Float64,
+            });
+        }
+        JeffType::FloatArray { precision, length } => {
+            let mut array = raw_type.init_float_array();
+            array.set_precision(match precision {
+                crate::types::FloatPrecision::Float32 => jeff::jeff_capnp::FloatPrecision::Float32,
+                crate::types::FloatPrecision::Float64 => jeff::jeff_capnp::FloatPrecision::Float64,
+            });
+            let mut array_length = array.init_length();
+            match length {
+                Some(length) => array_length.set_static(*length),
+                None => array_length.set_dynamic(()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_region(
+    mut raw_region: jeff::jeff_capnp::region::Builder<'_>,
+    region: &JeffRegion,
+    sources: &[usize],
+    targets: &[usize],
+    values: &[JeffValue],
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    {
+        let mut raw_sources = raw_region.reborrow().init_sources(sources.len() as u32);
+        for (index, value_id) in sources.iter().enumerate() {
+            raw_sources.set(index as u32, *value_id as u32);
+        }
+    }
+    {
+        let mut raw_targets = raw_region.reborrow().init_targets(targets.len() as u32);
+        for (index, value_id) in targets.iter().enumerate() {
+            raw_targets.set(index as u32, *value_id as u32);
+        }
+    }
+    build_metadata_list(
+        raw_region
+            .reborrow()
+            .init_metadata(region.metadata_payload.len().max(region.metadata.len()) as u32),
+        strings,
+        &region.metadata,
+        &region.metadata_payload,
+    )?;
+    {
+        let mut raw_ops = raw_region
+            .reborrow()
+            .init_operations(region.ops.len() as u32);
+        for (index, op) in region.ops.iter().enumerate() {
+            build_op(raw_ops.reborrow().get(index as u32), op, values, strings)?;
+        }
+    }
+    Ok(())
+}
+
+fn op_value_id(op: &JeffOp, kind: bool, position: usize) -> usize {
+    let ids = if kind { &op.output_ids } else { &op.input_ids };
+    if let Some(&id) = ids.get(position) {
+        return id;
+    }
+    let values = if kind { &op.outputs } else { &op.inputs };
+    values
+        .get(position)
+        .and_then(|value| value.index)
+        .unwrap_or(position)
+}
+
+fn build_op(
+    mut raw_op: jeff::jeff_capnp::op::Builder<'_>,
+    op: &JeffOp,
+    values: &[JeffValue],
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    let mut input_ids = Vec::new();
+    for position in 0..op.inputs.len() {
+        let id = op_value_id(op, false, position);
+        if id >= values.len()
+            && let Some(name) = op
+                .inputs
+                .get(position)
+                .and_then(|value| value.name.as_ref())
+            && let Some(index) = values
+                .iter()
+                .position(|candidate| candidate.name.as_ref() == Some(name))
+        {
+            input_ids.push(index);
+            continue;
+        }
+        input_ids.push(id);
+    }
+    let mut output_ids = Vec::new();
+    for position in 0..op.outputs.len() {
+        let id = op_value_id(op, true, position);
+        if id >= values.len()
+            && let Some(name) = op
+                .outputs
+                .get(position)
+                .and_then(|value| value.name.as_ref())
+            && let Some(index) = values
+                .iter()
+                .position(|candidate| candidate.name.as_ref() == Some(name))
+        {
+            output_ids.push(index);
+            continue;
+        }
+        output_ids.push(id);
+    }
+
+    {
+        let mut inputs = raw_op.reborrow().init_inputs(input_ids.len() as u32);
+        for (index, value_id) in input_ids.iter().enumerate() {
+            if *value_id >= values.len() {
+                return Err(JeffPlironError::InvalidValueId {
+                    function: "JEFF operation".to_string(),
+                    value_id: *value_id,
+                    value_count: values.len(),
+                });
+            }
+            inputs.set(index as u32, *value_id as u32);
+        }
+    }
+    {
+        let mut outputs = raw_op.reborrow().init_outputs(output_ids.len() as u32);
+        for (index, value_id) in output_ids.iter().enumerate() {
+            if *value_id >= values.len() {
+                return Err(JeffPlironError::InvalidValueId {
+                    function: "JEFF operation".to_string(),
+                    value_id: *value_id,
+                    value_count: values.len(),
+                });
+            }
+            outputs.set(index as u32, *value_id as u32);
+        }
+    }
+
+    let gate_meta = match &op.payload {
+        JeffOpPayload::Gate(gate) => gate.metadata.clone(),
+        _ => Vec::new(),
+    };
+    let mut combined_metadata = gate_meta;
+    combined_metadata.extend(op.metadata.clone());
+    build_metadata_list(
+        raw_op
+            .reborrow()
+            .init_metadata(op.metadata_payload.len().max(combined_metadata.len()) as u32),
+        strings,
+        &combined_metadata,
+        &op.metadata_payload,
+    )?;
+
+    build_instruction(raw_op.init_instruction(), op, values, strings)
+}
+
+fn build_gate(
+    mut gate: jeff::jeff_capnp::qubit_gate::Builder<'_>,
+    kind: &JeffOpKind,
+    payload: &JeffOpPayload,
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    if let JeffOpPayload::Gate(gate_metadata) = payload {
+        gate.set_control_qubits(gate_metadata.control_count.min(u8::MAX as usize) as u8);
+        gate.set_adjoint(gate_metadata.adjoint);
+        gate.set_power(gate_metadata.power.unwrap_or(1).clamp(0, u8::MAX as i32) as u8);
+
+        match kind {
+            JeffOpKind::Custom => {
+                let name = gate_metadata
+                    .gate_name
+                    .clone()
+                    .or_else(|| gate_metadata.custom.first().cloned())
+                    .ok_or_else(|| {
+                        JeffPlironError::UnsupportedOp("custom JEFF gate has no name".to_string())
+                    })?;
+                let num_qubits = gate_metadata
+                    .custom
+                    .get(1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let num_params = gate_metadata
+                    .custom
+                    .get(2)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let mut custom = gate.init_custom();
+                custom.set_name(strings.intern(name) as u16);
+                custom.set_num_qubits(num_qubits);
+                custom.set_num_params(num_params);
+            }
+            JeffOpKind::Ppr => {
+                let pauli_string = gate_metadata
+                    .pauli_string
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches("PauliString(")
+                    .trim_end_matches(')')
+                    .trim();
+                let mut paulis = gate.init_ppr().init_pauli_string(pauli_string.len() as u32);
+                for (index, pauli) in pauli_string.chars().enumerate() {
+                    let pauli = match pauli {
+                        'I' => jeff::jeff_capnp::Pauli::I,
+                        'X' => jeff::jeff_capnp::Pauli::X,
+                        'Y' => jeff::jeff_capnp::Pauli::Y,
+                        'Z' => jeff::jeff_capnp::Pauli::Z,
+                        _ => {
+                            return Err(JeffPlironError::UnsupportedOp(format!(
+                                "invalid Pauli string: {pauli_string}"
+                            )));
+                        }
+                    };
+                    paulis.set(index as u32, pauli);
+                }
+            }
+            well_known => set_well_known_gate(&mut gate, well_known)?,
+        }
+    } else {
+        gate.set_control_qubits(0);
+        gate.set_adjoint(false);
+        gate.set_power(1);
+        set_well_known_gate(&mut gate, kind)?;
+    }
+    Ok(())
+}
+
+fn set_well_known_gate(
+    gate: &mut jeff::jeff_capnp::qubit_gate::Builder<'_>,
+    kind: &JeffOpKind,
+) -> JeffResult<()> {
+    let well_known = match kind {
+        JeffOpKind::GPhase => jeff::jeff_capnp::WellKnownGate::Gphase,
+        JeffOpKind::I => jeff::jeff_capnp::WellKnownGate::I,
+        JeffOpKind::X => jeff::jeff_capnp::WellKnownGate::X,
+        JeffOpKind::Y => jeff::jeff_capnp::WellKnownGate::Y,
+        JeffOpKind::Z => jeff::jeff_capnp::WellKnownGate::Z,
+        JeffOpKind::S => jeff::jeff_capnp::WellKnownGate::S,
+        JeffOpKind::T => jeff::jeff_capnp::WellKnownGate::T,
+        JeffOpKind::R1 => jeff::jeff_capnp::WellKnownGate::R1,
+        JeffOpKind::Rx => jeff::jeff_capnp::WellKnownGate::Rx,
+        JeffOpKind::Ry => jeff::jeff_capnp::WellKnownGate::Ry,
+        JeffOpKind::Rz => jeff::jeff_capnp::WellKnownGate::Rz,
+        JeffOpKind::H => jeff::jeff_capnp::WellKnownGate::H,
+        JeffOpKind::U => jeff::jeff_capnp::WellKnownGate::U,
+        JeffOpKind::Swap => jeff::jeff_capnp::WellKnownGate::Swap,
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(format!(
+                "unsupported JEFF gate kind: {:?}",
+                kind
+            )));
+        }
+    };
+    gate.set_well_known(well_known);
+    Ok(())
+}
+
+fn build_instruction(
+    instruction: jeff::jeff_capnp::op::instruction::Builder<'_>,
+    op: &JeffOp,
+    values: &[JeffValue],
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    match op.kind {
+        JeffOpKind::QubitAlloc
+        | JeffOpKind::QubitFree
+        | JeffOpKind::QubitFreeZero
+        | JeffOpKind::QubitMeasure
+        | JeffOpKind::QubitMeasureNd
+        | JeffOpKind::QubitReset
+        | JeffOpKind::GPhase
+        | JeffOpKind::I
+        | JeffOpKind::X
+        | JeffOpKind::Y
+        | JeffOpKind::Z
+        | JeffOpKind::S
+        | JeffOpKind::T
+        | JeffOpKind::R1
+        | JeffOpKind::Rx
+        | JeffOpKind::Ry
+        | JeffOpKind::Rz
+        | JeffOpKind::H
+        | JeffOpKind::U
+        | JeffOpKind::Swap
+        | JeffOpKind::Ppr
+        | JeffOpKind::Custom => {
+            let mut qubit = instruction.init_qubit();
+            match op.kind {
+                JeffOpKind::QubitAlloc => qubit.set_alloc(()),
+                JeffOpKind::QubitFree => qubit.set_free(()),
+                JeffOpKind::QubitFreeZero => qubit.set_free_zero(()),
+                JeffOpKind::QubitMeasure => qubit.set_measure(()),
+                JeffOpKind::QubitMeasureNd => qubit.set_measure_nd(()),
+                JeffOpKind::QubitReset => qubit.set_reset(()),
+                _ => build_gate(qubit.init_gate(), &op.kind, &op.payload, strings)?,
+            }
+        }
+        JeffOpKind::QuregAlloc
+        | JeffOpKind::QuregFree
+        | JeffOpKind::QuregFreeZero
+        | JeffOpKind::QuregExtractIndex
+        | JeffOpKind::QuregInsertIndex
+        | JeffOpKind::QuregExtractSlice
+        | JeffOpKind::QuregInsertSlice
+        | JeffOpKind::QuregLength
+        | JeffOpKind::QuregSplit
+        | JeffOpKind::QuregJoin
+        | JeffOpKind::QuregCreate => {
+            let mut qureg = instruction.init_qureg();
+            match op.kind {
+                JeffOpKind::QuregAlloc => qureg.set_alloc(()),
+                JeffOpKind::QuregFree => qureg.set_free(()),
+                JeffOpKind::QuregFreeZero => qureg.set_free_zero(()),
+                JeffOpKind::QuregExtractIndex => qureg.set_extract_index(()),
+                JeffOpKind::QuregInsertIndex => qureg.set_insert_index(()),
+                JeffOpKind::QuregExtractSlice => qureg.set_extract_slice(()),
+                JeffOpKind::QuregInsertSlice => qureg.set_insert_slice(()),
+                JeffOpKind::QuregLength => qureg.set_length(()),
+                JeffOpKind::QuregSplit => qureg.set_split(()),
+                JeffOpKind::QuregJoin => qureg.set_join(()),
+                JeffOpKind::QuregCreate => qureg.set_create(()),
+                _ => unreachable!(),
+            }
+        }
+        kind @ (JeffOpKind::IntConst
+        | JeffOpKind::IntAdd
+        | JeffOpKind::IntSub
+        | JeffOpKind::IntMul
+        | JeffOpKind::IntDiv
+        | JeffOpKind::IntCmp
+        | JeffOpKind::IntBitAnd
+        | JeffOpKind::IntBitOr
+        | JeffOpKind::IntBitXor
+        | JeffOpKind::IntSelect
+        | JeffOpKind::IntDivS
+        | JeffOpKind::IntDivU
+        | JeffOpKind::IntPow
+        | JeffOpKind::IntNot
+        | JeffOpKind::IntMinS
+        | JeffOpKind::IntMinU
+        | JeffOpKind::IntMaxS
+        | JeffOpKind::IntMaxU
+        | JeffOpKind::IntEq
+        | JeffOpKind::IntLtS
+        | JeffOpKind::IntLteS
+        | JeffOpKind::IntLtU
+        | JeffOpKind::IntLteU
+        | JeffOpKind::IntAbs
+        | JeffOpKind::IntRemS
+        | JeffOpKind::IntRemU
+        | JeffOpKind::IntShl
+        | JeffOpKind::IntShr
+        | JeffOpKind::IntExtS
+        | JeffOpKind::IntExtU
+        | JeffOpKind::IntTrunc
+        | JeffOpKind::IntToFloatS
+        | JeffOpKind::IntToFloatU) => {
+            build_int_instruction(instruction.init_int(), kind, &op.payload)?;
+        }
+        kind @ (JeffOpKind::IntArrayConst
+        | JeffOpKind::IntArrayZero
+        | JeffOpKind::IntArrayGetIndex
+        | JeffOpKind::IntArraySetIndex
+        | JeffOpKind::IntArrayLength
+        | JeffOpKind::IntArrayCreate) => {
+            build_int_array_instruction(instruction.init_int_array(), kind, &op.payload)?;
+        }
+        kind @ (JeffOpKind::FloatConst
+        | JeffOpKind::FloatAdd
+        | JeffOpKind::FloatMul
+        | JeffOpKind::FloatCmp
+        | JeffOpKind::FloatSub
+        | JeffOpKind::FloatDiv
+        | JeffOpKind::FloatPow
+        | JeffOpKind::FloatEq
+        | JeffOpKind::FloatLt
+        | JeffOpKind::FloatLte
+        | JeffOpKind::FloatSqrt
+        | JeffOpKind::FloatAbs
+        | JeffOpKind::FloatCeil
+        | JeffOpKind::FloatFloor
+        | JeffOpKind::FloatIsNan
+        | JeffOpKind::FloatIsInf
+        | JeffOpKind::FloatExp
+        | JeffOpKind::FloatLog
+        | JeffOpKind::FloatSin
+        | JeffOpKind::FloatCos
+        | JeffOpKind::FloatTan
+        | JeffOpKind::FloatAsin
+        | JeffOpKind::FloatAcos
+        | JeffOpKind::FloatAtan
+        | JeffOpKind::FloatAtan2
+        | JeffOpKind::FloatSinh
+        | JeffOpKind::FloatCosh
+        | JeffOpKind::FloatTanh
+        | JeffOpKind::FloatAsinh
+        | JeffOpKind::FloatAcosh
+        | JeffOpKind::FloatAtanh
+        | JeffOpKind::FloatMax
+        | JeffOpKind::FloatMin
+        | JeffOpKind::FloatSelect
+        | JeffOpKind::FloatExt
+        | JeffOpKind::FloatTrunc
+        | JeffOpKind::FloatToSInt
+        | JeffOpKind::FloatToUInt) => {
+            build_float_instruction(instruction.init_float(), kind, &op.payload)?;
+        }
+        kind @ (JeffOpKind::FloatArrayConst
+        | JeffOpKind::FloatArrayZero
+        | JeffOpKind::FloatArrayGetIndex
+        | JeffOpKind::FloatArraySetIndex
+        | JeffOpKind::FloatArrayLength
+        | JeffOpKind::FloatArrayCreate) => {
+            build_float_array_instruction(instruction.init_float_array(), kind, &op.payload)?;
+        }
+        kind @ (JeffOpKind::ScfSwitch | JeffOpKind::ScfFor | JeffOpKind::ScfWhile) => {
+            build_scf_instruction(instruction.init_scf(), kind, &op.payload, values, strings)?;
+        }
+        JeffOpKind::FuncCall => {
+            if let JeffOpPayload::FunctionCall { function_id } = &op.payload {
+                instruction.init_func().set_func_call(*function_id as u16);
+            } else {
+                return Err(JeffPlironError::UnsupportedOp(
+                    "function call JEFF operation has no target".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_int_instruction(
+    mut int: jeff::jeff_capnp::int_op::Builder<'_>,
+    kind: JeffOpKind,
+    payload: &JeffOpPayload,
+) -> JeffResult<()> {
+    match kind {
+        JeffOpKind::IntConst => match payload {
+            JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const1(value)) => {
+                int.set_const1(*value)
+            }
+            JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const8(value)) => {
+                int.set_const8(*value)
+            }
+            JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const16(value)) => {
+                int.set_const16(*value)
+            }
+            JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const32(value)) => {
+                int.set_const32(*value)
+            }
+            JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const64(value)) => {
+                int.set_const64(*value)
+            }
+            _ => {
+                return Err(JeffPlironError::SerializationFailed(
+                    "integer constant operation has no integer payload".to_string(),
+                ));
+            }
+        },
+        JeffOpKind::IntAdd => int.set_add(()),
+        JeffOpKind::IntSub => int.set_sub(()),
+        JeffOpKind::IntMul => int.set_mul(()),
+        JeffOpKind::IntDiv | JeffOpKind::IntDivS => int.set_div_s(()),
+        JeffOpKind::IntDivU => int.set_div_u(()),
+        JeffOpKind::IntPow => int.set_pow(()),
+        JeffOpKind::IntBitAnd => int.set_and(()),
+        JeffOpKind::IntBitOr => int.set_or(()),
+        JeffOpKind::IntBitXor => int.set_xor(()),
+        JeffOpKind::IntNot => int.set_not(()),
+        JeffOpKind::IntMinS => int.set_min_s(()),
+        JeffOpKind::IntMinU => int.set_min_u(()),
+        JeffOpKind::IntMaxS => int.set_max_s(()),
+        JeffOpKind::IntMaxU => int.set_max_u(()),
+        JeffOpKind::IntCmp | JeffOpKind::IntEq => int.set_eq(()),
+        JeffOpKind::IntLtS => int.set_lt_s(()),
+        JeffOpKind::IntLteS => int.set_lte_s(()),
+        JeffOpKind::IntLtU => int.set_lt_u(()),
+        JeffOpKind::IntLteU => int.set_lte_u(()),
+        JeffOpKind::IntAbs => int.set_abs(()),
+        JeffOpKind::IntRemS => int.set_rem_s(()),
+        JeffOpKind::IntRemU => int.set_rem_u(()),
+        JeffOpKind::IntShl => int.set_shl(()),
+        JeffOpKind::IntShr => int.set_shr(()),
+        JeffOpKind::IntSelect => int.set_select(()),
+        JeffOpKind::IntExtS => int.set_ext_s(()),
+        JeffOpKind::IntExtU => int.set_ext_u(()),
+        JeffOpKind::IntTrunc => int.set_trunc(()),
+        JeffOpKind::IntToFloatS => int.set_to_float_s(()),
+        JeffOpKind::IntToFloatU => int.set_to_float_u(()),
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(format!(
+                "unsupported JEFF integer operation: {:?}",
+                kind
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn build_int_array_instruction(
+    mut array: jeff::jeff_capnp::int_array_op::Builder<'_>,
+    kind: JeffOpKind,
+    payload: &JeffOpPayload,
+) -> JeffResult<()> {
+    match kind {
+        JeffOpKind::IntArrayConst => match payload {
+            JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const1(values)) => {
+                let mut list = array.init_const1(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, *value);
+                }
+            }
+            JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const8(values)) => {
+                let mut list = array.init_const8(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, *value);
+                }
+            }
+            JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const16(values)) => {
+                let mut list = array.init_const16(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, *value);
+                }
+            }
+            JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const32(values)) => {
+                let mut list = array.init_const32(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, *value);
+                }
+            }
+            JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const64(values)) => {
+                let mut list = array.init_const64(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, *value);
+                }
+            }
+            _ => {
+                return Err(JeffPlironError::SerializationFailed(
+                    "integer-array constant has no array payload".to_string(),
+                ));
+            }
+        },
+        JeffOpKind::IntArrayZero => {
+            if let JeffOpPayload::IntegerArrayZero { bits } = payload {
+                array.set_zero(*bits);
+            } else {
+                return Err(JeffPlironError::SerializationFailed(
+                    "integer-array zero operation has no bit-width payload".to_string(),
+                ));
+            }
+        }
+        JeffOpKind::IntArrayGetIndex => array.set_get_index(()),
+        JeffOpKind::IntArraySetIndex => array.set_set_index(()),
+        JeffOpKind::IntArrayLength => array.set_length(()),
+        JeffOpKind::IntArrayCreate => array.set_create(()),
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(format!(
+                "unsupported JEFF integer-array operation: {:?}",
+                kind
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn build_float_instruction(
+    mut float: jeff::jeff_capnp::float_op::Builder<'_>,
+    kind: JeffOpKind,
+    payload: &JeffOpPayload,
+) -> JeffResult<()> {
+    match kind {
+        JeffOpKind::FloatConst => match payload {
+            JeffOpPayload::FloatConstant(JeffFloatConstant::Const32(value)) => {
+                float.set_const32(f32::from_bits(*value));
+            }
+            JeffOpPayload::FloatConstant(JeffFloatConstant::Const64(value)) => {
+                float.set_const64(f64::from_bits(*value));
+            }
+            _ => {
+                return Err(JeffPlironError::SerializationFailed(
+                    "float constant operation has no float payload".to_string(),
+                ));
+            }
+        },
+        JeffOpKind::FloatAdd => float.set_add(()),
+        JeffOpKind::FloatSub => float.set_sub(()),
+        JeffOpKind::FloatMul => float.set_mul(()),
+        JeffOpKind::FloatDiv => float.set_div(()),
+        JeffOpKind::FloatPow => float.set_pow(()),
+        JeffOpKind::FloatCmp | JeffOpKind::FloatEq => float.set_eq(()),
+        JeffOpKind::FloatLt => float.set_lt(()),
+        JeffOpKind::FloatLte => float.set_lte(()),
+        JeffOpKind::FloatSqrt => float.set_sqrt(()),
+        JeffOpKind::FloatAbs => float.set_abs(()),
+        JeffOpKind::FloatCeil => float.set_ceil(()),
+        JeffOpKind::FloatFloor => float.set_floor(()),
+        JeffOpKind::FloatIsNan => float.set_is_nan(()),
+        JeffOpKind::FloatIsInf => float.set_is_inf(()),
+        JeffOpKind::FloatExp => float.set_exp(()),
+        JeffOpKind::FloatLog => float.set_log(()),
+        JeffOpKind::FloatSin => float.set_sin(()),
+        JeffOpKind::FloatCos => float.set_cos(()),
+        JeffOpKind::FloatTan => float.set_tan(()),
+        JeffOpKind::FloatAsin => float.set_asin(()),
+        JeffOpKind::FloatAcos => float.set_acos(()),
+        JeffOpKind::FloatAtan => float.set_atan(()),
+        JeffOpKind::FloatAtan2 => float.set_atan2(()),
+        JeffOpKind::FloatSinh => float.set_sinh(()),
+        JeffOpKind::FloatCosh => float.set_cosh(()),
+        JeffOpKind::FloatTanh => float.set_tanh(()),
+        JeffOpKind::FloatAsinh => float.set_asinh(()),
+        JeffOpKind::FloatAcosh => float.set_acosh(()),
+        JeffOpKind::FloatAtanh => float.set_atanh(()),
+        JeffOpKind::FloatMax => float.set_max(()),
+        JeffOpKind::FloatMin => float.set_min(()),
+        JeffOpKind::FloatSelect => float.set_select(()),
+        JeffOpKind::FloatExt => float.set_ext(()),
+        JeffOpKind::FloatTrunc => float.set_trunc(()),
+        JeffOpKind::FloatToSInt => float.set_to_s_int(()),
+        JeffOpKind::FloatToUInt => float.set_to_u_int(()),
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(format!(
+                "unsupported JEFF float operation: {:?}",
+                kind
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn build_float_array_instruction(
+    mut array: jeff::jeff_capnp::float_array_op::Builder<'_>,
+    kind: JeffOpKind,
+    payload: &JeffOpPayload,
+) -> JeffResult<()> {
+    match kind {
+        JeffOpKind::FloatArrayConst => match payload {
+            JeffOpPayload::FloatArrayConstant(JeffFloatArrayConstant::Const32(values)) => {
+                let mut list = array.init_const32(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, f32::from_bits(*value));
+                }
+            }
+            JeffOpPayload::FloatArrayConstant(JeffFloatArrayConstant::Const64(values)) => {
+                let mut list = array.init_const64(values.len() as u32);
+                for (index, value) in values.iter().enumerate() {
+                    list.set(index as u32, f64::from_bits(*value));
+                }
+            }
+            _ => {
+                return Err(JeffPlironError::SerializationFailed(
+                    "float-array constant has no array payload".to_string(),
+                ));
+            }
+        },
+        JeffOpKind::FloatArrayZero => {
+            if let JeffOpPayload::FloatArrayZero { precision } = payload {
+                array.set_zero(match precision {
+                    crate::types::FloatPrecision::Float32 => {
+                        jeff::jeff_capnp::FloatPrecision::Float32
+                    }
+                    crate::types::FloatPrecision::Float64 => {
+                        jeff::jeff_capnp::FloatPrecision::Float64
+                    }
+                });
+            } else {
+                return Err(JeffPlironError::SerializationFailed(
+                    "float-array zero operation has no precision payload".to_string(),
+                ));
+            }
+        }
+        JeffOpKind::FloatArrayGetIndex => array.set_get_index(()),
+        JeffOpKind::FloatArraySetIndex => array.set_set_index(()),
+        JeffOpKind::FloatArrayLength => array.set_length(()),
+        JeffOpKind::FloatArrayCreate => array.set_create(()),
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(format!(
+                "unsupported JEFF float-array operation: {:?}",
+                kind
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn build_scf_instruction(
+    scf: jeff::jeff_capnp::scf_op::Builder<'_>,
+    kind: JeffOpKind,
+    payload: &JeffOpPayload,
+    values: &[JeffValue],
+    strings: &mut StringTable,
+) -> JeffResult<()> {
+    match kind {
+        JeffOpKind::ScfSwitch => {
+            if let JeffOpPayload::Switch {
+                branches,
+                default_branch,
+            } = payload
+            {
+                let mut switch = scf.init_switch();
+                {
+                    let mut raw_branches = switch.reborrow().init_branches(branches.len() as u32);
+                    for (index, branch) in branches.iter().enumerate() {
+                        build_region(
+                            raw_branches.reborrow().get(index as u32),
+                            branch,
+                            &branch.sources,
+                            &branch.targets,
+                            values,
+                            strings,
+                        )?;
+                    }
+                }
+                if let Some(default) = default_branch {
+                    build_region(
+                        switch.reborrow().init_default(),
+                        default,
+                        &default.sources,
+                        &default.targets,
+                        values,
+                        strings,
+                    )?;
+                }
+            } else {
+                return Err(JeffPlironError::SerializationFailed(
+                    "switch operation has no branch payload".to_string(),
+                ));
+            }
+        }
+        JeffOpKind::ScfFor => {
+            if let JeffOpPayload::For { region } = payload {
+                build_region(
+                    scf.init_for(),
+                    region,
+                    &region.sources,
+                    &region.targets,
+                    values,
+                    strings,
+                )?;
+            } else {
+                return Err(JeffPlironError::SerializationFailed(
+                    "for operation has no region payload".to_string(),
+                ));
+            }
+        }
+        JeffOpKind::ScfWhile => {
+            if let JeffOpPayload::While { before, after } = payload {
+                let mut while_op = scf.init_while();
+                build_region(
+                    while_op.reborrow().init_before(),
+                    before,
+                    &before.sources,
+                    &before.targets,
+                    values,
+                    strings,
+                )?;
+                build_region(
+                    while_op.reborrow().init_after(),
+                    after,
+                    &after.sources,
+                    &after.targets,
+                    values,
+                    strings,
+                )?;
+            } else {
+                return Err(JeffPlironError::SerializationFailed(
+                    "while operation has no region payload".to_string(),
+                ));
+            }
+        }
+        _ => {
+            return Err(JeffPlironError::UnsupportedOp(format!(
+                "unsupported JEFF control-flow operation: {:?}",
+                kind
+            )));
+        }
+    }
     Ok(())
 }
 

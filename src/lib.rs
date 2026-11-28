@@ -22,7 +22,7 @@ pub use ops::{
 };
 pub use serialization::{
     serialize_function, serialize_jeff_module, serialize_module, serialize_op, serialize_region,
-    serialize_to_file, serialize_type, serialize_value,
+    serialize_to_bytes, serialize_to_file, serialize_type, serialize_value,
 };
 pub use types::{
     FloatArrayType, FloatPrecision, FloatType, IntArrayType, IntType, JeffType, QubitType,
