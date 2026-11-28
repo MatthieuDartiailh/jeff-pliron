@@ -417,6 +417,16 @@ fn build_function(
             }
         }
         JeffFunctionKind::Definition => {
+            if function.regions.len() != 1 {
+                return Err(JeffPlironError::InvalidFunctionShape(format!(
+                    "definition {} has {} regions",
+                    function
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "anonymous".to_string()),
+                    function.regions.len()
+                )));
+            }
             let prepared = prepare_function_values(function);
             let mut definition = raw_function.init_definition();
             {
@@ -459,6 +469,9 @@ fn build_function(
 }
 
 fn prepare_function_values(function: &JeffFunction) -> Vec<JeffValue> {
+    if !function.values.entries.is_empty() {
+        return function.values.entries.clone();
+    }
     let mut values: Vec<JeffValue> = Vec::new();
     let mut placed_names = HashMap::<String, usize>::new();
 

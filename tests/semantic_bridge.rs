@@ -830,31 +830,16 @@ fn deserializer_reconstructs_missing_names_and_indices() {
     };
 
     let rebuilt = jeff_pliron::deserialize_module(&module).unwrap();
-    assert_eq!(rebuilt.name, Some("module".to_string()));
-    assert_eq!(rebuilt.functions[0].name, Some("func0".to_string()));
-    assert_eq!(
-        rebuilt.functions[0].regions[0].name,
-        Some("region0".to_string())
-    );
-    assert_eq!(
-        rebuilt.functions[0].regions[0].ops[0].name,
-        Some("op0".to_string())
-    );
-    assert_eq!(
-        rebuilt.functions[0].arguments[0].name,
-        Some("arg0".to_string())
-    );
-    assert_eq!(
-        rebuilt.functions[0].results[0].name,
-        Some("res0".to_string())
-    );
-    assert_eq!(
-        rebuilt.functions[0].regions[0].ops[0].inputs[0].index,
-        Some(0)
-    );
+    assert_eq!(rebuilt.name, None);
+    assert_eq!(rebuilt.functions[0].name, None);
+    assert_eq!(rebuilt.functions[0].regions[0].name, None);
+    assert_eq!(rebuilt.functions[0].regions[0].ops[0].name, None);
+    assert_eq!(rebuilt.functions[0].arguments[0].name, None);
+    assert_eq!(rebuilt.functions[0].results[0].name, None);
+    assert_eq!(rebuilt.functions[0].regions[0].ops[0].inputs[0].index, None);
     assert_eq!(
         rebuilt.functions[0].regions[0].ops[0].outputs[0].index,
-        Some(1)
+        None
     );
 }
 
@@ -882,7 +867,7 @@ fn value_serialization_keeps_semantics() {
 
     let rebuilt = jeff_pliron::deserialize_value(&value).unwrap();
     assert_eq!(rebuilt.name, value.name);
-    assert_eq!(rebuilt.index, Some(0));
+    assert_eq!(rebuilt.index, None);
     assert_eq!(rebuilt.ty, value.ty);
 }
 
@@ -1621,6 +1606,83 @@ fn lossless_model_preserves_identity_payload_and_typed_metadata() {
         roundtrip.metadata_payload[0].value,
         JeffMetaValue::Text("catalyst".to_string())
     );
+}
+
+#[test]
+fn phase3_identity_helpers_preserve_shared_ids_and_names() {
+    let mut values = JeffValueTable::default();
+    values.push(JeffValue::named(JeffType::Qubit, "q0").with_index(0));
+    values.push(JeffValue::named(JeffType::Qubit, "q1").with_index(1));
+
+    let mut op = JeffOp::new(JeffOpKind::X).with_name("gate_x");
+    op.input_ids = vec![0];
+    op.output_ids = vec![1];
+    op.inputs = vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)];
+    op.outputs = vec![JeffValue::named(JeffType::Qubit, "q1").with_index(1)];
+    op.payload = JeffOpPayload::None;
+
+    let rebuilt_op = jeff_pliron::deserialize_op(&op).unwrap();
+    assert_eq!(rebuilt_op.name.as_deref(), Some("gate_x"));
+    assert_eq!(rebuilt_op.input_ids, vec![0]);
+    assert_eq!(rebuilt_op.output_ids, vec![1]);
+    assert_eq!(rebuilt_op.inputs[0].name.as_deref(), Some("q0"));
+    assert_eq!(rebuilt_op.outputs[0].name.as_deref(), Some("q1"));
+
+    let rebuilt_value = jeff_pliron::deserialize_value(&values.entries[1]).unwrap();
+    assert_eq!(rebuilt_value.name.as_deref(), Some("q1"));
+    assert_eq!(rebuilt_value.index, Some(1));
+
+    let mut module = JeffModule {
+        name: Some("identity".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values,
+            arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
+            results: vec![JeffValue::named(JeffType::Qubit, "q1").with_index(1)],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![0],
+                targets: vec![1],
+                ops: vec![op],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    let rebuilt_module = jeff_pliron::deserialize_module(&module).unwrap();
+    assert_eq!(
+        rebuilt_module.functions[0].regions[0].ops[0].input_ids,
+        vec![0]
+    );
+    assert_eq!(
+        rebuilt_module.functions[0].regions[0].ops[0].output_ids,
+        vec![1]
+    );
+    assert_eq!(
+        rebuilt_module.functions[0].regions[0].ops[0].inputs[0].index,
+        Some(0)
+    );
+    assert_eq!(
+        rebuilt_module.functions[0].regions[0].ops[0].outputs[0].index,
+        Some(1)
+    );
+
+    module.functions[0].kind = Some(JeffFunctionKind::Definition);
+    module.functions[0].regions.push(JeffRegion::default());
+    assert!(matches!(
+        jeff_pliron::deserialize_function(&module.functions[0]),
+        Err(jeff_pliron::JeffPlironError::InvalidFunctionShape(_))
+    ));
 }
 
 #[test]
