@@ -55,6 +55,20 @@ pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
 
 /// Read and import a JEFF binary buffer.
 pub fn deserialize_from_bytes(bytes: &[u8]) -> JeffResult<JeffModule> {
+    let mut slice = bytes;
+    let message = capnp::serialize::read_message_from_flat_slice(
+        &mut slice,
+        capnp::message::ReaderOptions::new(),
+    )
+    .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
+    let raw = message
+        .get_root::<jeff::jeff_capnp::module::Reader<'_>>()
+        .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
+    validate_raw_module(raw).map_err(|error| JeffPlironError::MalformedJeff {
+        context: "module".to_string(),
+        reason: error,
+    })?;
+
     let jeff = Jeff::read(bytes)?;
     let module = jeff.module();
     let mut converted = deserialize_module_from_upstream(&module)?;
@@ -71,6 +85,379 @@ pub fn deserialize_from_bytes(bytes: &[u8]) -> JeffResult<JeffModule> {
     enrich_module_metadata(raw, &mut converted)?;
 
     converted.validate().map(|_| converted)
+}
+
+fn validate_raw_module(raw: jeff::jeff_capnp::module::Reader<'_>) -> Result<(), String> {
+    let strings = raw
+        .get_strings()
+        .map_err(|error| format!("module string table: {error}"))?;
+    validate_raw_metadata(
+        strings,
+        raw.get_metadata()
+            .map_err(|error| format!("module metadata: {error}"))?,
+        "module",
+    )?;
+
+    let function_count = raw
+        .get_functions()
+        .map_err(|error| format!("module functions: {error}"))?
+        .len() as usize;
+    let entrypoint = raw.get_entrypoint();
+    if function_count == 0 {
+        if entrypoint != 0 {
+            return Err(format!(
+                "module entrypoint {entrypoint} is set but module has no functions"
+            ));
+        }
+    } else if entrypoint as usize >= function_count {
+        return Err(format!(
+            "module entrypoint {entrypoint} is outside function table of size {function_count}"
+        ));
+    }
+
+    let functions = raw
+        .get_functions()
+        .map_err(|error| format!("module functions: {error}"))?;
+    for (function_index, function) in functions.iter().enumerate() {
+        let context = format!("function {function_index}");
+        let name_index = function.get_name();
+        if name_index as usize >= strings.len() as usize {
+            return Err(format!(
+                "{context} name index {name_index} is outside string table of size {}",
+                strings.len()
+            ));
+        }
+        validate_raw_metadata(
+            strings,
+            function
+                .get_metadata()
+                .map_err(|error| format!("{context} metadata: {error}"))?,
+            &context,
+        )?;
+
+        match function
+            .which()
+            .map_err(|error| format!("{context} union: {error}"))?
+        {
+            jeff::jeff_capnp::function::Which::Declaration(declaration) => {
+                let inputs = declaration
+                    .get_inputs()
+                    .map_err(|error| format!("{context} declaration inputs: {error}"))?;
+                for (index, value) in inputs.iter().enumerate() {
+                    validate_raw_value(
+                        strings,
+                        value,
+                        &format!("{context} declaration input {index}"),
+                    )?;
+                }
+                let outputs = declaration
+                    .get_outputs()
+                    .map_err(|error| format!("{context} declaration outputs: {error}"))?;
+                for (index, value) in outputs.iter().enumerate() {
+                    validate_raw_value(
+                        strings,
+                        value,
+                        &format!("{context} declaration output {index}"),
+                    )?;
+                }
+            }
+            jeff::jeff_capnp::function::Which::Definition(definition) => {
+                let values = definition
+                    .get_values()
+                    .map_err(|error| format!("{context} value table: {error}"))?;
+                let value_count = values.len() as usize;
+                for (index, value) in values.iter().enumerate() {
+                    validate_raw_value(strings, value, &format!("{context} value {index}"))?;
+                }
+                let body = definition
+                    .get_body()
+                    .map_err(|error| format!("{context} body: {error}"))?;
+                validate_raw_region(
+                    strings,
+                    body,
+                    value_count,
+                    function_count,
+                    &format!("{context} body"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_raw_metadata(
+    strings: capnp::text_list::Reader<'_>,
+    entries: capnp::struct_list::Reader<'_, jeff::jeff_capnp::meta::Owned>,
+    context: &str,
+) -> Result<(), String> {
+    let string_count = strings.len();
+    for (index, entry) in entries.iter().enumerate() {
+        let name_index = entry.get_name();
+        if name_index as usize >= string_count as usize {
+            return Err(format!(
+                "{context} metadata entry {index} references string index {name_index}, but table has {string_count} entries"
+            ));
+        }
+        let name = strings
+            .get(name_index as u32)
+            .map_err(|error| format!("{context} metadata name {name_index}: {error}"))?
+            .to_str()
+            .map_err(|error| format!("{context} metadata name {name_index}: {error}"))?;
+        let _ = name;
+    }
+    Ok(())
+}
+
+fn validate_raw_value(
+    strings: capnp::text_list::Reader<'_>,
+    value: jeff::jeff_capnp::value::Reader<'_>,
+    context: &str,
+) -> Result<(), String> {
+    let ty = value
+        .get_type()
+        .map_err(|error| format!("{context} type: {error}"))?;
+    match ty
+        .which()
+        .map_err(|error| format!("{context} type union: {error}"))?
+    {
+        jeff::jeff_capnp::type_::Which::Qubit(_) => {}
+        jeff::jeff_capnp::type_::Which::Qureg(qureg) => {
+            match qureg
+                .which()
+                .map_err(|error| format!("{context} qureg length: {error}"))?
+            {
+                jeff::jeff_capnp::type_::qureg::Which::Static(length) => {
+                    if length == 0 {
+                        return Err(format!("{context} has zero static qureg length"));
+                    }
+                }
+                jeff::jeff_capnp::type_::qureg::Which::Dynamic(_) => {}
+            }
+        }
+        jeff::jeff_capnp::type_::Which::Int(bits) => {
+            if !matches!(bits, 1 | 8 | 16 | 32 | 64) {
+                return Err(format!("{context} has invalid integer width {bits}"));
+            }
+        }
+        jeff::jeff_capnp::type_::Which::IntArray(array) => {
+            if !matches!(array.get_bitwidth(), 1 | 8 | 16 | 32 | 64) {
+                return Err(format!(
+                    "{context} has invalid integer-array width {}",
+                    array.get_bitwidth()
+                ));
+            }
+            match array
+                .get_length()
+                .which()
+                .map_err(|error| format!("{context} integer-array length: {error}"))?
+            {
+                jeff::jeff_capnp::type_::int_array::length::Which::Static(length) => {
+                    if length == 0 {
+                        return Err(format!("{context} has zero static integer-array length"));
+                    }
+                }
+                jeff::jeff_capnp::type_::int_array::length::Which::Dynamic(_) => {}
+            }
+        }
+        jeff::jeff_capnp::type_::Which::Float(precision) => {
+            let precision = precision.map_err(|error| format!("{context} float type: {error}"))?;
+            match precision {
+                jeff::jeff_capnp::FloatPrecision::Float32
+                | jeff::jeff_capnp::FloatPrecision::Float64 => {}
+            }
+        }
+        jeff::jeff_capnp::type_::Which::FloatArray(array) => {
+            match array
+                .get_length()
+                .which()
+                .map_err(|error| format!("{context} float-array length: {error}"))?
+            {
+                jeff::jeff_capnp::type_::float_array::length::Which::Static(length) => {
+                    if length == 0 {
+                        return Err(format!("{context} has zero static float-array length"));
+                    }
+                }
+                jeff::jeff_capnp::type_::float_array::length::Which::Dynamic(_) => {}
+            }
+        }
+    }
+    validate_raw_metadata(
+        strings,
+        value
+            .get_metadata()
+            .map_err(|error| format!("{context} metadata: {error}"))?,
+        context,
+    )
+}
+
+fn validate_raw_region(
+    strings: capnp::text_list::Reader<'_>,
+    region: jeff::jeff_capnp::region::Reader<'_>,
+    value_count: usize,
+    function_count: usize,
+    context: &str,
+) -> Result<(), String> {
+    validate_raw_metadata(
+        strings,
+        region
+            .get_metadata()
+            .map_err(|error| format!("{context} metadata: {error}"))?,
+        context,
+    )?;
+
+    let sources = region
+        .get_sources()
+        .map_err(|error| format!("{context} sources: {error}"))?;
+    for (index, value_id) in sources.iter().enumerate() {
+        if value_id as usize >= value_count {
+            return Err(format!(
+                "{context} source {index} references value {value_id}, but value table has {value_count} entries"
+            ));
+        }
+    }
+    let targets = region
+        .get_targets()
+        .map_err(|error| format!("{context} targets: {error}"))?;
+    for (index, value_id) in targets.iter().enumerate() {
+        if value_id as usize >= value_count {
+            return Err(format!(
+                "{context} target {index} references value {value_id}, but value table has {value_count} entries"
+            ));
+        }
+    }
+    let operations = region
+        .get_operations()
+        .map_err(|error| format!("{context} operations: {error}"))?;
+    for (index, op) in operations.iter().enumerate() {
+        validate_raw_operation(
+            strings,
+            op,
+            value_count,
+            function_count,
+            &format!("{context} operation {index}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_raw_operation(
+    strings: capnp::text_list::Reader<'_>,
+    op: jeff::jeff_capnp::op::Reader<'_>,
+    value_count: usize,
+    function_count: usize,
+    context: &str,
+) -> Result<(), String> {
+    validate_raw_metadata(
+        strings,
+        op.get_metadata()
+            .map_err(|error| format!("{context} metadata: {error}"))?,
+        context,
+    )?;
+    let inputs = op
+        .get_inputs()
+        .map_err(|error| format!("{context} inputs: {error}"))?;
+    for (index, value_id) in inputs.iter().enumerate() {
+        if value_id as usize >= value_count {
+            return Err(format!(
+                "{context} input {index} references value {value_id}, but value table has {value_count} entries"
+            ));
+        }
+    }
+    let outputs = op
+        .get_outputs()
+        .map_err(|error| format!("{context} outputs: {error}"))?;
+    for (index, value_id) in outputs.iter().enumerate() {
+        if value_id as usize >= value_count {
+            return Err(format!(
+                "{context} output {index} references value {value_id}, but value table has {value_count} entries"
+            ));
+        }
+    }
+
+    let instruction = op.get_instruction();
+    match instruction
+        .which()
+        .map_err(|error| format!("{context} instruction union: {error}"))?
+    {
+        jeff::jeff_capnp::op::instruction::Which::Scf(scf) => {
+            let scf = scf.map_err(|error| format!("{context} SCF instruction: {error}"))?;
+            match scf
+                .which()
+                .map_err(|error| format!("{context} SCF union: {error}"))?
+            {
+                jeff::jeff_capnp::scf_op::Which::Switch(switch) => {
+                    let branches = switch
+                        .get_branches()
+                        .map_err(|error| format!("{context} switch branches: {error}"))?;
+                    for (index, branch) in branches.iter().enumerate() {
+                        validate_raw_region(
+                            strings,
+                            branch,
+                            value_count,
+                            function_count,
+                            &format!("{context} switch branch {index}"),
+                        )?;
+                    }
+                    if switch.has_default() {
+                        let default = switch
+                            .get_default()
+                            .map_err(|error| format!("{context} switch default: {error}"))?;
+                        validate_raw_region(
+                            strings,
+                            default,
+                            value_count,
+                            function_count,
+                            &format!("{context} switch default"),
+                        )?;
+                    }
+                }
+                jeff::jeff_capnp::scf_op::Which::For(region) => {
+                    let region =
+                        region.map_err(|error| format!("{context} for region: {error}"))?;
+                    validate_raw_region(
+                        strings,
+                        region,
+                        value_count,
+                        function_count,
+                        &format!("{context} for region"),
+                    )?;
+                }
+                jeff::jeff_capnp::scf_op::Which::While(while_op) => {
+                    let before = while_op
+                        .get_before()
+                        .map_err(|error| format!("{context} while before: {error}"))?;
+                    let after = while_op
+                        .get_after()
+                        .map_err(|error| format!("{context} while after: {error}"))?;
+                    validate_raw_region(
+                        strings,
+                        before,
+                        value_count,
+                        function_count,
+                        &format!("{context} while before"),
+                    )?;
+                    validate_raw_region(
+                        strings,
+                        after,
+                        value_count,
+                        function_count,
+                        &format!("{context} while after"),
+                    )?;
+                }
+            }
+        }
+        jeff::jeff_capnp::op::instruction::Which::Func(func) => {
+            let func = func.map_err(|error| format!("{context} function call: {error}"))?;
+            let target = func.get_func_call();
+            if target as usize >= function_count {
+                return Err(format!(
+                    "{context} calls function {target}, but module has {function_count} functions"
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn deserialize_upstream_value_like<V>(value: &V) -> JeffResult<JeffValue>

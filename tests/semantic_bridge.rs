@@ -2,8 +2,8 @@ use jeff::reader::ReadJeff;
 use jeff::types::{FloatPrecision as JeffFloatPrecision, Type as JeffTypeFromCrate};
 use jeff_pliron::{
     FloatPrecision, GateMetadata, JeffFunction, JeffFunctionKind, JeffMeta, JeffMetaPayload,
-    JeffMetaValue, JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffRegion, JeffType, JeffValue,
-    JeffValueTable, StringTable,
+    JeffMetaValue, JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffPlironError, JeffRegion,
+    JeffType, JeffValue, JeffValueTable, StringTable,
 };
 use std::fs;
 
@@ -1443,6 +1443,41 @@ fn module_validation_rejects_invalid_value_and_function_references() {
     assert!(matches!(
         module.validate(),
         Err(jeff_pliron::JeffPlironError::InvalidValueId { value_id: 42, .. })
+    ));
+}
+
+#[test]
+fn malformed_entrypoint_returns_context_error() {
+    let mut module = JeffModule {
+        name: Some("malformed_entrypoint".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Declaration),
+            values: Default::default(),
+            arguments: vec![],
+            results: vec![],
+            regions: vec![],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(4),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        jeff_pliron::serialize_to_bytes(&module),
+        Err(JeffPlironError::InvalidFunctionId { .. })
+    ));
+    module.entrypoint = Some(0);
+    let mut bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    bytes[12] ^= 0xff;
+    assert!(matches!(
+        jeff_pliron::deserialize_from_bytes(&bytes),
+        Err(JeffPlironError::MalformedJeff { .. } | JeffPlironError::DeserializationFailed(_))
     ));
 }
 

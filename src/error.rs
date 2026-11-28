@@ -51,6 +51,8 @@ pub enum JeffPlironError {
     },
     #[error("JEFF representability error in {0}: {1}")]
     InvalidRepresentability(String, String),
+    #[error("malformed JEFF at {context}: {reason}")]
+    MalformedJeff { context: String, reason: String },
 }
 
 pub type JeffResult<T> = Result<T, JeffPlironError>;
