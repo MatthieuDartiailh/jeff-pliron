@@ -364,14 +364,11 @@ fn merged_metadata_entries(
 ) -> Vec<(String, Option<JeffMetaValue>)> {
     let mut entries = Vec::<(String, Option<JeffMetaValue>)>::new();
     for entry in payload {
-        if let Some((_, existing)) = entries.iter_mut().find(|(name, _)| name == &entry.name) {
-            *existing = Some(entry.value.clone());
-        } else {
-            entries.push((entry.name.clone(), Some(entry.value.clone())));
-        }
+        entries.push((entry.name.clone(), Some(entry.value.clone())));
     }
+    let payload_names: Vec<&str> = payload.iter().map(|entry| entry.name.as_str()).collect();
     for entry in metadata {
-        if !entries.iter().any(|(name, _)| name == &entry.name) {
+        if !payload_names.contains(&entry.name.as_str()) {
             entries.push((
                 entry.name.clone(),
                 Some(JeffMetaValue::Text(entry.value.clone())),

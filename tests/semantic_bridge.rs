@@ -1211,6 +1211,51 @@ fn phase2_merged_metadata_prefers_typed_payload() {
 }
 
 #[test]
+fn metadata_round_trip_preserves_duplicate_entries_and_order() {
+    let module = JeffModule {
+        name: Some("duplicate_metadata".to_string()),
+        strings: StringTable::new(),
+        functions: vec![],
+        metadata: vec![
+            JeffMeta {
+                name: "legacy".to_string(),
+                value: "first".to_string(),
+            },
+            JeffMeta {
+                name: "legacy".to_string(),
+                value: "second".to_string(),
+            },
+        ],
+        metadata_payload: vec![
+            JeffMetaPayload {
+                name: "typed".to_string(),
+                value: JeffMetaValue::I64(7),
+            },
+            JeffMetaPayload {
+                name: "typed".to_string(),
+                value: JeffMetaValue::I64(8),
+            },
+        ],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
+    };
+
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+
+    assert_eq!(rebuilt.metadata.len(), 4);
+    assert_eq!(rebuilt.metadata_payload.len(), 4);
+    assert_eq!(rebuilt.metadata[0].name, "typed");
+    assert_eq!(rebuilt.metadata[1].name, "typed");
+    assert_eq!(rebuilt.metadata[2].name, "legacy");
+    assert_eq!(rebuilt.metadata[3].name, "legacy");
+    assert_eq!(rebuilt.metadata[2].value, "first");
+    assert_eq!(rebuilt.metadata[3].value, "second");
+}
+
+#[test]
 fn nested_control_flow_and_custom_gate_round_trip() {
     let mut custom = JeffOp::new(JeffOpKind::Custom)
         .with_input(JeffValue::new(JeffType::Qubit).with_index(0))
