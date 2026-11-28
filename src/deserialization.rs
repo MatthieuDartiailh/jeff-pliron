@@ -388,6 +388,132 @@ fn validate_raw_operation(
         .which()
         .map_err(|error| format!("{context} instruction union: {error}"))?
     {
+        jeff::jeff_capnp::op::instruction::Which::Qubit(qubit) => {
+            let qubit = qubit.map_err(|error| format!("{context} qubit instruction: {error}"))?;
+            if let jeff::jeff_capnp::qubit_op::Which::Gate(gate) = qubit
+                .which()
+                .map_err(|error| format!("{context} qubit union: {error}"))?
+            {
+                let gate = gate.map_err(|error| format!("{context} gate: {error}"))?;
+                match gate
+                    .which()
+                    .map_err(|error| format!("{context} gate union: {error}"))?
+                {
+                    jeff::jeff_capnp::qubit_gate::Which::WellKnown(well_known) => {
+                        let _ = well_known.map_err(|error| {
+                            format!("{context} unknown well-known gate: {error}")
+                        })?;
+                    }
+                    jeff::jeff_capnp::qubit_gate::Which::Custom(custom) => {
+                        let name_index = custom.get_name();
+                        if name_index as usize >= strings.len() as usize {
+                            return Err(format!(
+                                "{context} custom gate name index {name_index} outside string table of size {}",
+                                strings.len()
+                            ));
+                        }
+                        let name = strings
+                            .get(name_index as u32)
+                            .map_err(|error| format!("{context} custom gate name: {error}"))?
+                            .to_str()
+                            .map_err(|error| format!("{context} custom gate name: {error}"))?;
+                        if name.is_empty() {
+                            return Err(format!("{context} custom gate name is empty"));
+                        }
+                    }
+                    jeff::jeff_capnp::qubit_gate::Which::Ppr(ppr) => {
+                        let paulis = ppr
+                            .get_pauli_string()
+                            .map_err(|error| format!("{context} PPR string: {error}"))?;
+                        for (index, pauli) in paulis.iter().enumerate() {
+                            pauli.map_err(|error| {
+                                format!("{context} PPR Pauli at {index}: {error}")
+                            })?;
+                        }
+                    }
+                }
+            }
+        }
+        jeff::jeff_capnp::op::instruction::Which::Qureg(qureg) => {
+            let qureg = qureg.map_err(|error| format!("{context} qureg instruction: {error}"))?;
+            qureg
+                .which()
+                .map_err(|error| format!("{context} qureg union: {error}"))?;
+        }
+        jeff::jeff_capnp::op::instruction::Which::Int(int_op) => {
+            let int_op = int_op.map_err(|error| format!("{context} int instruction: {error}"))?;
+            int_op
+                .which()
+                .map_err(|error| format!("{context} int union: {error}"))?;
+        }
+        jeff::jeff_capnp::op::instruction::Which::IntArray(int_array) => {
+            let int_array =
+                int_array.map_err(|error| format!("{context} int-array instruction: {error}"))?;
+            match int_array
+                .which()
+                .map_err(|error| format!("{context} int-array union: {error}"))?
+            {
+                jeff::jeff_capnp::int_array_op::Which::Const1(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} int1 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::int_array_op::Which::Const8(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} int8 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::int_array_op::Which::Const16(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} int16 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::int_array_op::Which::Const32(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} int32 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::int_array_op::Which::Const64(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} int64 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::int_array_op::Which::Zero(bits)
+                    if !matches!(bits, 1 | 8 | 16 | 32 | 64) =>
+                {
+                    return Err(format!(
+                        "{context} int-array zero has invalid bit width {bits}"
+                    ));
+                }
+                jeff::jeff_capnp::int_array_op::Which::Zero(_) => {}
+                _ => {}
+            }
+        }
+        jeff::jeff_capnp::op::instruction::Which::Float(float_op) => {
+            let float_op =
+                float_op.map_err(|error| format!("{context} float instruction: {error}"))?;
+            float_op
+                .which()
+                .map_err(|error| format!("{context} float union: {error}"))?;
+        }
+        jeff::jeff_capnp::op::instruction::Which::FloatArray(float_array) => {
+            let float_array = float_array
+                .map_err(|error| format!("{context} float-array instruction: {error}"))?;
+            match float_array
+                .which()
+                .map_err(|error| format!("{context} float-array union: {error}"))?
+            {
+                jeff::jeff_capnp::float_array_op::Which::Const32(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} float32 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::float_array_op::Which::Const64(values) => {
+                    let _ = values
+                        .map_err(|error| format!("{context} float64 array constant: {error}"))?;
+                }
+                jeff::jeff_capnp::float_array_op::Which::Zero(precision) => {
+                    let _ = precision.map_err(|error| {
+                        format!("{context} float-array zero precision: {error}")
+                    })?;
+                }
+                _ => {}
+            }
+        }
         jeff::jeff_capnp::op::instruction::Which::Scf(scf) => {
             let scf = scf.map_err(|error| format!("{context} SCF instruction: {error}"))?;
             match scf
@@ -464,7 +590,6 @@ fn validate_raw_operation(
                 ));
             }
         }
-        _ => {}
     }
     Ok(())
 }

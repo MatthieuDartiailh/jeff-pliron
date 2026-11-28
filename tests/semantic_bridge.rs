@@ -1657,6 +1657,54 @@ fn module_validation_rejects_invalid_value_and_function_references() {
 }
 
 #[test]
+fn malformed_custom_gate_name_returns_error_without_panic() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut module = message.init_root::<jeff::jeff_capnp::module::Builder>();
+    module.set_version(0);
+    module.set_version_minor(3);
+    module.set_version_patch(1);
+    module.set_entrypoint(0);
+    let mut strings = module.reborrow().init_strings(1);
+    strings.set(0, "main");
+    module.reborrow().init_metadata(0);
+    let mut functions = module.reborrow().init_functions(1);
+    let mut function = functions.reborrow().get(0);
+    function.set_name(0);
+    function.reborrow().init_metadata(0);
+    let mut definition = function.init_definition();
+    definition.reborrow().init_values(0);
+    let mut body = definition.reborrow().init_body();
+    body.reborrow().init_sources(0);
+    body.reborrow().init_targets(0);
+    body.reborrow().init_metadata(0);
+    let mut ops = body.reborrow().init_operations(1);
+    let mut op = ops.reborrow().get(0);
+    op.reborrow().init_inputs(0);
+    op.reborrow().init_outputs(0);
+    op.reborrow().init_metadata(0);
+    let mut gate = op.reborrow().init_instruction().init_qubit().init_gate();
+    gate.set_control_qubits(0);
+    gate.set_adjoint(false);
+    gate.set_power(1);
+    let mut custom = gate.init_custom();
+    custom.set_name(99);
+    custom.set_num_qubits(1);
+    custom.set_num_params(0);
+
+    let mut bytes = Vec::new();
+    capnp::serialize::write_message(&mut bytes, &message).unwrap();
+    let result = std::panic::catch_unwind(|| jeff_pliron::deserialize_from_bytes(&bytes));
+    assert!(
+        result.is_ok(),
+        "deserializer panicked on malformed custom gate"
+    );
+    assert!(matches!(
+        result.unwrap(),
+        Err(jeff_pliron::JeffPlironError::MalformedJeff { .. })
+    ));
+}
+
+#[test]
 fn malformed_entrypoint_returns_context_error() {
     let mut module = JeffModule {
         name: Some("malformed_entrypoint".to_string()),
