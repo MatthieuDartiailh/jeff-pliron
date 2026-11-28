@@ -682,6 +682,9 @@ impl JeffModule {
                             function.regions.len()
                         )));
                     }
+                    if function.values.entries.is_empty() {
+                        validate_tableless_bridge_definition(function, &function_name)?;
+                    }
                 }
             }
 
@@ -711,6 +714,120 @@ impl JeffModule {
         }
         Ok(())
     }
+}
+
+fn validate_tableless_bridge_definition(
+    function: &JeffFunction,
+    function_name: &str,
+) -> JeffResult<()> {
+    let mut named_types = HashMap::<String, JeffType>::new();
+    let mut unnamed_count = 0usize;
+
+    let mut visit_snapshot = |value: &JeffValue| -> JeffResult<()> {
+        if let Some(index) = value.index {
+            return Err(JeffPlironError::ValueSnapshotMismatch {
+                function: function_name.to_string(),
+                value_id: index,
+                reason: "explicit snapshot IDs require a canonical value table".to_string(),
+            });
+        }
+        if let Some(name) = &value.name {
+            if let Some(existing) = named_types.get(name)
+                && existing != &value.ty
+            {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: 0,
+                    reason: format!(
+                        "tableless snapshot name {name} has conflicting types {existing} and {}",
+                        value.ty
+                    ),
+                });
+            }
+            named_types.insert(name.clone(), value.ty.clone());
+        } else {
+            unnamed_count += 1;
+            if unnamed_count > 1 {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: 0,
+                    reason: "tableless unnamed snapshots are ambiguous".to_string(),
+                });
+            }
+        }
+        Ok(())
+    };
+
+    for value in function.arguments.iter().chain(&function.results) {
+        visit_snapshot(value)?;
+    }
+
+    visit_tableless_region(function_name, &function.regions, &mut visit_snapshot)?;
+    Ok(())
+}
+
+fn visit_tableless_region(
+    function_name: &str,
+    regions: &[JeffRegion],
+    visit_snapshot: &mut impl FnMut(&JeffValue) -> JeffResult<()>,
+) -> JeffResult<()> {
+    for region in regions {
+        if !region.sources.is_empty() || !region.targets.is_empty() {
+            return Err(JeffPlironError::ValueSnapshotMismatch {
+                function: function_name.to_string(),
+                value_id: 0,
+                reason: "region value IDs require a canonical value table".to_string(),
+            });
+        }
+        for op in &region.ops {
+            if !op.input_ids.is_empty() || !op.output_ids.is_empty() {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: 0,
+                    reason: "operation value IDs require a canonical value table".to_string(),
+                });
+            }
+            for value in op.inputs.iter().chain(&op.outputs) {
+                visit_snapshot(value)?;
+            }
+            match &op.payload {
+                JeffOpPayload::Switch {
+                    branches,
+                    default_branch,
+                } => {
+                    visit_tableless_region(function_name, branches, visit_snapshot)?;
+                    if let Some(branch) = default_branch {
+                        visit_tableless_region(
+                            function_name,
+                            std::slice::from_ref(branch),
+                            visit_snapshot,
+                        )?;
+                    }
+                }
+                JeffOpPayload::For { region } => {
+                    visit_tableless_region(
+                        function_name,
+                        std::slice::from_ref(region),
+                        visit_snapshot,
+                    )?;
+                }
+                JeffOpPayload::While { before, after } => {
+                    visit_tableless_region(
+                        function_name,
+                        std::slice::from_ref(before),
+                        visit_snapshot,
+                    )?;
+                    visit_tableless_region(
+                        function_name,
+                        std::slice::from_ref(after),
+                        visit_snapshot,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_function_argument_value_snapshot(

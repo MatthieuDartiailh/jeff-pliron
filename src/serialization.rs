@@ -431,7 +431,7 @@ fn build_function(
                     function.regions.len()
                 )));
             }
-            let prepared = prepare_function_values(function);
+            let prepared = prepare_function_values(function)?;
             let mut definition = raw_function.init_definition();
             {
                 let mut raw_values = definition.reborrow().init_values(prepared.len() as u32);
@@ -474,119 +474,86 @@ fn resolve_prepared_value_ids(
     preferred_start: usize,
 ) -> Vec<usize> {
     let mut ids = Vec::with_capacity(snapshots.len());
-    let mut used = std::collections::HashSet::<usize>::new();
-    for snapshot in snapshots {
-        if let Some(index) = snapshot.index
-            && prepared.get(index).is_some()
-            && !used.contains(&index)
-        {
-            ids.push(index);
-            used.insert(index);
-            continue;
-        }
+    for (snapshot_offset, snapshot) in snapshots.iter().enumerate() {
         if let Some(name) = &snapshot.name
             && let Some((index, _)) = prepared
                 .iter()
                 .enumerate()
-                .find(|(index, value)| !used.contains(index) && value.name.as_ref() == Some(name))
+                .find(|(_, value)| value.name.as_ref() == Some(name))
         {
             ids.push(index);
-            used.insert(index);
             continue;
         }
-        if preferred_start < prepared.len()
-            && let Some((index, _)) = prepared
-                .iter()
-                .enumerate()
-                .skip(preferred_start)
-                .find(|(index, value)| !used.contains(index) && value.ty == snapshot.ty)
+        let sequential = preferred_start + snapshot_offset;
+        if let Some(value) = prepared.get(sequential)
+            && value.ty == snapshot.ty
         {
-            ids.push(index);
-            used.insert(index);
-            continue;
-        }
-        if let Some((index, _)) = prepared
-            .iter()
-            .enumerate()
-            .find(|(index, value)| !used.contains(index) && value.ty == snapshot.ty)
-        {
-            ids.push(index);
-            used.insert(index);
+            ids.push(sequential);
         }
     }
     ids
 }
 
-fn prepare_function_values(function: &JeffFunction) -> Vec<JeffValue> {
+fn prepare_function_values(function: &JeffFunction) -> JeffResult<Vec<JeffValue>> {
     if !function.values.entries.is_empty() {
-        return function.values.entries.clone();
+        return Ok(function.values.entries.clone());
     }
     let mut values: Vec<JeffValue> = Vec::new();
     let mut placed_names = HashMap::<String, usize>::new();
 
-    let mut place = |value: &JeffValue| -> usize {
-        if let Some(index) = value.index {
-            if index >= values.len() {
-                values.resize(
-                    index + 1,
-                    JeffValue {
-                        ty: value.ty.clone(),
-                        name: None,
-                        index: Some(index),
-                        metadata: Vec::new(),
-                        metadata_payload: Vec::new(),
-                    },
-                );
+    let mut place = |value: &JeffValue| -> JeffResult<usize> {
+        if let Some(name) = &value.name {
+            if let Some(&index) = placed_names.get(name) {
+                let placed = &mut values[index];
+                if placed.ty != value.ty
+                    || placed.metadata != value.metadata
+                    || placed.metadata_payload != value.metadata_payload
+                {
+                    return Err(JeffPlironError::ValueSnapshotMismatch {
+                        function: function
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| "anonymous".to_string()),
+                        value_id: index,
+                        reason: format!("tableless snapshot name {name} is ambiguous"),
+                    });
+                }
+                return Ok(index);
             }
-            values[index] = value.clone();
-            if values[index].index.is_none() {
-                values[index].index = Some(index);
-            }
-            if let Some(name) = &value.name {
-                placed_names.entry(name.clone()).or_insert(index);
-            }
-            return index;
-        }
-        if let Some(name) = &value.name
-            && let Some(&index) = placed_names.get(name)
-        {
-            return index;
+            let index = values.len();
+            let mut placed = value.clone();
+            placed.index = Some(index);
+            values.push(placed);
+            placed_names.insert(name.clone(), index);
+            return Ok(index);
         }
         let index = values.len();
         let mut placed = value.clone();
         placed.index = Some(index);
         values.push(placed);
-        if let Some(name) = &value.name {
-            placed_names.entry(name.clone()).or_insert(index);
-        }
-        index
+        Ok(index)
     };
 
-    for value in &function.values.entries {
-        place(value);
-    }
     for value in &function.arguments {
-        place(value);
+        place(value)?;
     }
     for value in &function.results {
-        place(value);
+        place(value)?;
     }
     for region in &function.regions {
-        place_region_values(region, &mut place);
+        place_region_values(region, &mut place)?;
     }
 
-    for (index, value) in values.iter_mut().enumerate() {
-        if value.index.is_none() {
-            value.index = Some(index);
-        }
-    }
-    values
+    Ok(values)
 }
 
-fn place_region_values(region: &JeffRegion, place: &mut impl FnMut(&JeffValue) -> usize) {
+fn place_region_values(
+    region: &JeffRegion,
+    place: &mut impl FnMut(&JeffValue) -> JeffResult<usize>,
+) -> JeffResult<()> {
     for op in &region.ops {
         for value in op.inputs.iter().chain(&op.outputs) {
-            place(value);
+            place(value)?;
         }
         match &op.payload {
             JeffOpPayload::Switch {
@@ -594,20 +561,21 @@ fn place_region_values(region: &JeffRegion, place: &mut impl FnMut(&JeffValue) -
                 default_branch,
             } => {
                 for branch in branches {
-                    place_region_values(branch, place);
+                    place_region_values(branch, place)?;
                 }
                 if let Some(branch) = default_branch {
-                    place_region_values(branch, place);
+                    place_region_values(branch, place)?;
                 }
             }
-            JeffOpPayload::For { region } => place_region_values(region, place),
+            JeffOpPayload::For { region } => place_region_values(region, place)?,
             JeffOpPayload::While { before, after } => {
-                place_region_values(before, place);
-                place_region_values(after, place);
+                place_region_values(before, place)?;
+                place_region_values(after, place)?;
             }
             _ => {}
         }
     }
+    Ok(())
 }
 
 fn build_value(
@@ -703,16 +671,26 @@ fn build_region(
     Ok(())
 }
 
-fn op_value_id(op: &JeffOp, kind: bool, position: usize) -> usize {
+fn op_value_id(op: &JeffOp, kind: bool, position: usize, values: &[JeffValue]) -> usize {
     let ids = if kind { &op.output_ids } else { &op.input_ids };
     if let Some(&id) = ids.get(position) {
         return id;
     }
-    let values = if kind { &op.outputs } else { &op.inputs };
-    values
-        .get(position)
-        .and_then(|value| value.index)
-        .unwrap_or(position)
+    let snapshots = if kind { &op.outputs } else { &op.inputs };
+    if let Some(value) = snapshots.get(position)
+        && let Some(index) = value.index
+    {
+        return index;
+    }
+    if let Some(value) = snapshots.get(position)
+        && let Some(name) = &value.name
+        && let Some(index) = values
+            .iter()
+            .position(|candidate| candidate.name.as_ref() == Some(name))
+    {
+        return index;
+    }
+    position
 }
 
 fn build_op(
@@ -723,7 +701,7 @@ fn build_op(
 ) -> JeffResult<()> {
     let mut input_ids = Vec::new();
     for position in 0..op.inputs.len() {
-        let id = op_value_id(op, false, position);
+        let id = op_value_id(op, false, position, values);
         if id >= values.len()
             && let Some(name) = op
                 .inputs
@@ -740,7 +718,7 @@ fn build_op(
     }
     let mut output_ids = Vec::new();
     for position in 0..op.outputs.len() {
-        let id = op_value_id(op, true, position);
+        let id = op_value_id(op, true, position, values);
         if id >= values.len()
             && let Some(name) = op
                 .outputs
