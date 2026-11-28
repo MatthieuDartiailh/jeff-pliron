@@ -686,12 +686,10 @@ impl JeffModule {
             }
 
             for (value_id, value) in function.values.entries.iter().enumerate() {
-                if let Some(index) = value.index
-                    && index != value_id
-                {
+                if value.index != Some(value_id) {
                     return Err(JeffPlironError::InvalidValueId {
                         function: function_name.clone(),
-                        value_id: index,
+                        value_id,
                         value_count: function.values.entries.len(),
                     });
                 }
@@ -720,6 +718,37 @@ fn validate_function_argument_value_snapshot(
     function_name: &str,
 ) -> JeffResult<()> {
     if function.values.entries.is_empty() {
+        let mut referenced = HashMap::<usize, &JeffValue>::new();
+        for value in function.arguments.iter().chain(&function.results) {
+            if let Some(index) = value.index {
+                if let Some(existing) = referenced.get(&index)
+                    && existing.ty != value.ty
+                {
+                    return Err(JeffPlironError::ValueSnapshotMismatch {
+                        function: function_name.to_string(),
+                        value_id: index,
+                        reason: format!(
+                            "tableless snapshots use conflicting types {} and {}",
+                            existing.ty, value.ty
+                        ),
+                    });
+                }
+                referenced.insert(index, value);
+            }
+        }
+        if !referenced.is_empty() {
+            let mut indexes: Vec<_> = referenced.keys().copied().collect();
+            indexes.sort_unstable();
+            for (position, index) in indexes.iter().enumerate() {
+                if *index != position {
+                    return Err(JeffPlironError::ValueSnapshotMismatch {
+                        function: function_name.to_string(),
+                        value_id: *index,
+                        reason: "tableless snapshot IDs must be contiguous from zero".to_string(),
+                    });
+                }
+            }
+        }
         return Ok(());
     }
 
@@ -742,6 +771,34 @@ fn validate_function_argument_value_snapshot(
                     ),
                 });
             }
+            if let Some(name) = &value.name
+                && let Some(table_name) = &table_value.name
+                && name != table_name
+            {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: index,
+                    reason: format!(
+                        "argument/result name {name} conflicts with table name {table_name}"
+                    ),
+                });
+            }
+            if value.metadata != table_value.metadata
+                || value.metadata_payload != table_value.metadata_payload
+            {
+                return Err(JeffPlironError::ValueSnapshotMismatch {
+                    function: function_name.to_string(),
+                    value_id: index,
+                    reason: "argument/result metadata conflicts with canonical table metadata"
+                        .to_string(),
+                });
+            }
+        } else {
+            return Err(JeffPlironError::ValueSnapshotMismatch {
+                function: function_name.to_string(),
+                value_id: 0,
+                reason: "argument/result is missing a canonical value ID".to_string(),
+            });
         }
     }
     Ok(())
@@ -780,6 +837,17 @@ fn validate_inferred_value_snapshots(
     }
     for region in &function.regions {
         validate_inferred_region_snapshots(region, &mut visit_value)?;
+    }
+    let mut indexes: Vec<_> = inferred_types.keys().copied().collect();
+    indexes.sort_unstable();
+    for (position, index) in indexes.iter().enumerate() {
+        if *index != position {
+            return Err(JeffPlironError::ValueSnapshotMismatch {
+                function: function_name.to_string(),
+                value_id: *index,
+                reason: "tableless snapshot IDs must be contiguous from zero".to_string(),
+            });
+        }
     }
     Ok(())
 }
@@ -1076,7 +1144,38 @@ fn validate_op_payload(op: &JeffOp, _function_name: &str) -> JeffResult<()> {
                 }
             }
         }
-        _ => {}
+        _ => {
+            let well_known_gate = matches!(
+                op.kind,
+                JeffOpKind::GPhase
+                    | JeffOpKind::I
+                    | JeffOpKind::X
+                    | JeffOpKind::Y
+                    | JeffOpKind::Z
+                    | JeffOpKind::S
+                    | JeffOpKind::T
+                    | JeffOpKind::R1
+                    | JeffOpKind::Rx
+                    | JeffOpKind::Ry
+                    | JeffOpKind::Rz
+                    | JeffOpKind::H
+                    | JeffOpKind::U
+                    | JeffOpKind::Swap
+            );
+            if well_known_gate {
+                if !matches!(op.payload, JeffOpPayload::None | JeffOpPayload::Gate(_)) {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: "well-known gate payload is invalid".to_string(),
+                    });
+                }
+            } else if !matches!(op.payload, JeffOpPayload::None) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "operation kind does not accept a payload".to_string(),
+                });
+            }
+        }
     }
 
     let representable_value_count = op.inputs.len().max(op.outputs.len());
@@ -1156,6 +1255,39 @@ fn validate_op_snapshot(
                     ),
                 });
             }
+            if let Some(table_value) = function.values.entries.get(id) {
+                if let Some(name) = &snapshot.name
+                    && let Some(table_name) = &table_value.name
+                    && name != table_name
+                {
+                    return Err(JeffPlironError::ValueSnapshotMismatch {
+                        function: function_name.to_string(),
+                        value_id: id,
+                        reason: format!(
+                            "{} snapshot name {name} conflicts with table name {table_name}",
+                            if outputs { "output" } else { "input" }
+                        ),
+                    });
+                }
+                if snapshot.metadata != table_value.metadata
+                    || snapshot.metadata_payload != table_value.metadata_payload
+                {
+                    return Err(JeffPlironError::ValueSnapshotMismatch {
+                        function: function_name.to_string(),
+                        value_id: id,
+                        reason: format!(
+                            "{} snapshot metadata conflicts with canonical table metadata",
+                            if outputs { "output" } else { "input" }
+                        ),
+                    });
+                }
+            }
+        } else if !function.values.entries.is_empty() {
+            return Err(JeffPlironError::ValueSnapshotMismatch {
+                function: function_name.to_string(),
+                value_id: position,
+                reason: "operation snapshot is missing a canonical value ID".to_string(),
+            });
         }
     }
     Ok(())

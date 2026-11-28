@@ -1601,9 +1601,14 @@ mod tests {
             functions: vec![JeffFunction {
                 name: None,
                 kind: None,
-                values: crate::ops::JeffValueTable::default(),
-                arguments: vec![JeffValue::new(JeffType::Qubit)],
-                results: vec![JeffValue::new(JeffType::Qubit)],
+                values: {
+                    let mut values = crate::ops::JeffValueTable::default();
+                    values.push(JeffValue::new(JeffType::Qubit).with_index(0));
+                    values.push(JeffValue::new(JeffType::Qubit).with_index(1));
+                    values
+                },
+                arguments: vec![JeffValue::new(JeffType::Qubit).with_index(0)],
+                results: vec![JeffValue::new(JeffType::Qubit).with_index(1)],
                 regions: vec![JeffRegion {
                     name: None,
                     sources: Vec::new(),
