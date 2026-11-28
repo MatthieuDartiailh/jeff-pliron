@@ -193,8 +193,12 @@ fn deserialize_upstream_value_like<V>(value: &V) -> JeffResult<JeffValue>
 where
     V: UpstreamValueLike,
 {
+    let ty = JeffType::from(value.jeff_type());
+    if !ty.validate() {
+        return Err(JeffPlironError::InvalidType(ty.to_string()));
+    }
     let mut result = JeffValue {
-        ty: JeffType::from(value.jeff_type()),
+        ty,
         name: None,
         index: value.jeff_id(),
         metadata: Vec::new(),

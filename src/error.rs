@@ -31,6 +31,8 @@ pub enum JeffPlironError {
     InvalidStringTableIndex { index: usize, count: usize },
     #[error("invalid metadata payload for {name}: {reason}")]
     InvalidMetadataPayload { name: String, reason: String },
+    #[error("invalid JEFF type: {0}")]
+    InvalidType(String),
 }
 
 pub type JeffResult<T> = Result<T, JeffPlironError>;

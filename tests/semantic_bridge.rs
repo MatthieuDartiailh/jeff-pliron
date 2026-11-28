@@ -1235,6 +1235,12 @@ fn lossless_model_preserves_identity_payload_and_typed_metadata() {
     let mut invalid = module.clone();
     invalid.entrypoint = Some(99);
     assert!(invalid.validate().is_err());
+    let mut invalid_type = module.clone();
+    invalid_type.functions[0].arguments[0].ty = JeffType::Int { bits: 3 };
+    assert!(matches!(
+        invalid_type.validate(),
+        Err(jeff_pliron::JeffPlironError::InvalidType(_))
+    ));
 
     let roundtrip = round_trip_module(&module);
     assert_module_equal(

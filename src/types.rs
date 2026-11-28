@@ -1,7 +1,10 @@
 use std::fmt;
 
 use jeff::types::{FloatPrecision as UpstreamFloatPrecision, Type as UpstreamType};
-use pliron::derive::pliron_type;
+use pliron::{
+    common_traits::Verify, context::Context, derive::pliron_type, location::Location,
+    result::Result, verify_err,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FloatPrecision {
@@ -42,24 +45,62 @@ impl fmt::Display for FloatPrecision {
     }
 }
 
-#[pliron_type(name = "jeff.qubit", format, generate_get = true, verifier = "succ")]
+#[pliron_type(name = "jeff.qubit", format, generate_get = true)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct QubitType;
 
-#[pliron_type(name = "jeff.qureg", format, generate_get = true, verifier = "succ")]
+impl Verify for QubitType {
+    fn verify(&self, _ctx: &Context) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[pliron_type(name = "jeff.qureg", format, generate_get = true)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct QuregType {
     pub length: u32,
     pub is_dynamic: bool,
 }
 
-#[pliron_type(name = "jeff.int", format, generate_get = true, verifier = "succ")]
+impl Verify for QuregType {
+    fn verify(&self, _ctx: &Context) -> Result<()> {
+        if self.is_dynamic {
+            if self.length != 0 {
+                return verify_err!(
+                    Location::Unknown,
+                    "jeff.qureg dynamic length must use length 0"
+                );
+            }
+        } else if self.length == 0 {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.qureg static length must be greater than zero"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[pliron_type(name = "jeff.int", format, generate_get = true)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IntType {
     pub bits: u8,
 }
 
-#[pliron_type(name = "jeff.intArray", format, generate_get = true, verifier = "succ")]
+impl Verify for IntType {
+    fn verify(&self, _ctx: &Context) -> Result<()> {
+        if !is_valid_int_width(self.bits) {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.int width must be 1, 8, 16, 32, or 64; got {}",
+                self.bits
+            );
+        }
+        Ok(())
+    }
+}
+
+#[pliron_type(name = "jeff.intArray", format, generate_get = true)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IntArrayType {
     pub bits: u8,
@@ -67,23 +108,83 @@ pub struct IntArrayType {
     pub is_dynamic: bool,
 }
 
-#[pliron_type(name = "jeff.float", format, generate_get = true, verifier = "succ")]
+impl Verify for IntArrayType {
+    fn verify(&self, _ctx: &Context) -> Result<()> {
+        if !is_valid_int_width(self.bits) {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.intArray width must be 1, 8, 16, 32, or 64; got {}",
+                self.bits
+            );
+        }
+        if self.is_dynamic {
+            if self.length != 0 {
+                return verify_err!(
+                    Location::Unknown,
+                    "jeff.intArray dynamic length must use length 0"
+                );
+            }
+        } else if self.length == 0 {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.intArray static length must be greater than zero"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[pliron_type(name = "jeff.float", format, generate_get = true)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FloatType {
     pub bits: u8,
 }
 
-#[pliron_type(
-    name = "jeff.floatArray",
-    format,
-    generate_get = true,
-    verifier = "succ"
-)]
+impl Verify for FloatType {
+    fn verify(&self, _ctx: &Context) -> Result<()> {
+        if !is_valid_float_width(self.bits) {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.float width must be 32 or 64; got {}",
+                self.bits
+            );
+        }
+        Ok(())
+    }
+}
+
+#[pliron_type(name = "jeff.floatArray", format, generate_get = true)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FloatArrayType {
     pub bits: u8,
     pub length: u32,
     pub is_dynamic: bool,
+}
+
+impl Verify for FloatArrayType {
+    fn verify(&self, _ctx: &Context) -> Result<()> {
+        if !is_valid_float_width(self.bits) {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.floatArray width must be 32 or 64; got {}",
+                self.bits
+            );
+        }
+        if self.is_dynamic {
+            if self.length != 0 {
+                return verify_err!(
+                    Location::Unknown,
+                    "jeff.floatArray dynamic length must use length 0"
+                );
+            }
+        } else if self.length == 0 {
+            return verify_err!(
+                Location::Unknown,
+                "jeff.floatArray static length must be greater than zero"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +207,31 @@ pub enum JeffType {
         precision: FloatPrecision,
         length: Option<u32>,
     },
+}
+
+pub fn is_valid_int_width(bits: u8) -> bool {
+    matches!(bits, 1 | 8 | 16 | 32 | 64)
+}
+
+pub fn is_valid_float_width(bits: u8) -> bool {
+    matches!(bits, 32 | 64)
+}
+
+impl JeffType {
+    pub fn validate(&self) -> bool {
+        match self {
+            Self::Qubit => true,
+            Self::Qureg { length } => length.is_none_or(|length| length > 0),
+            Self::Int { bits } => is_valid_int_width(*bits),
+            Self::IntArray { bits, length } => {
+                is_valid_int_width(*bits) && length.is_none_or(|length| length > 0)
+            }
+            Self::Float { precision } => is_valid_float_width(precision.bits()),
+            Self::FloatArray { precision, length } => {
+                is_valid_float_width(precision.bits()) && length.is_none_or(|length| length > 0)
+            }
+        }
+    }
 }
 
 impl From<UpstreamType> for JeffType {
@@ -204,6 +330,7 @@ impl JeffType {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pliron::{common_traits::Verify, context::Context};
 
     #[test]
     fn type_display_is_semantic() {
@@ -224,6 +351,114 @@ mod tests {
             }
             .to_string(),
             "!jeff.floatArray<64, static(16)>"
+        );
+    }
+
+    #[test]
+    fn jeff_type_validation_rejects_invalid_domains() {
+        assert!(JeffType::Qubit.validate());
+        assert!(JeffType::Qureg { length: None }.validate());
+        assert!(!JeffType::Qureg { length: Some(0) }.validate());
+        assert!(JeffType::Int { bits: 64 }.validate());
+        assert!(!JeffType::Int { bits: 3 }.validate());
+        assert!(
+            JeffType::IntArray {
+                bits: 32,
+                length: Some(16),
+            }
+            .validate()
+        );
+        assert!(
+            !JeffType::IntArray {
+                bits: 32,
+                length: Some(0),
+            }
+            .validate()
+        );
+        assert!(
+            JeffType::Float {
+                precision: FloatPrecision::Float32,
+            }
+            .validate()
+        );
+        assert!(
+            JeffType::FloatArray {
+                precision: FloatPrecision::Float64,
+                length: None,
+            }
+            .validate()
+        );
+    }
+
+    #[test]
+    fn pliron_type_verifiers_enforce_jeff_invariants() {
+        let ctx = Context::new();
+
+        assert!(
+            QuregType {
+                length: 0,
+                is_dynamic: true,
+            }
+            .verify(&ctx)
+            .is_ok()
+        );
+        assert!(
+            QuregType {
+                length: 8,
+                is_dynamic: false,
+            }
+            .verify(&ctx)
+            .is_ok()
+        );
+        assert!(
+            QuregType {
+                length: 8,
+                is_dynamic: true,
+            }
+            .verify(&ctx)
+            .is_err()
+        );
+
+        assert!(IntType { bits: 32 }.verify(&ctx).is_ok());
+        assert!(IntType { bits: 3 }.verify(&ctx).is_err());
+        assert!(
+            IntArrayType {
+                bits: 16,
+                length: 0,
+                is_dynamic: true,
+            }
+            .verify(&ctx)
+            .is_ok()
+        );
+        assert!(
+            IntArrayType {
+                bits: 16,
+                length: 0,
+                is_dynamic: false,
+            }
+            .verify(&ctx)
+            .is_err()
+        );
+
+        assert!(FloatType { bits: 32 }.verify(&ctx).is_ok());
+        assert!(FloatType { bits: 16 }.verify(&ctx).is_err());
+        assert!(
+            FloatArrayType {
+                bits: 64,
+                length: 4,
+                is_dynamic: false,
+            }
+            .verify(&ctx)
+            .is_ok()
+        );
+        assert!(
+            FloatArrayType {
+                bits: 64,
+                length: 0,
+                is_dynamic: false,
+            }
+            .verify(&ctx)
+            .is_err()
         );
     }
 }

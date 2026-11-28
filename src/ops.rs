@@ -610,6 +610,14 @@ impl JeffModule {
                         value_count: function.values.entries.len(),
                     });
                 }
+                if !value.ty.validate() {
+                    return Err(JeffPlironError::InvalidType(value.ty.to_string()));
+                }
+            }
+            for value in function.arguments.iter().chain(&function.results) {
+                if !value.ty.validate() {
+                    return Err(JeffPlironError::InvalidType(value.ty.to_string()));
+                }
             }
 
             for region in &function.regions {
@@ -690,6 +698,11 @@ fn validate_jeff_region(
     }
 
     for op in &region.ops {
+        for value in op.inputs.iter().chain(&op.outputs) {
+            if !value.ty.validate() {
+                return Err(JeffPlironError::InvalidType(value.ty.to_string()));
+            }
+        }
         let ids = op.input_ids.iter().chain(&op.output_ids).copied().chain(
             op.inputs
                 .iter()

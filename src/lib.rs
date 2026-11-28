@@ -26,5 +26,5 @@ pub use serialization::{
 };
 pub use types::{
     FloatArrayType, FloatPrecision, FloatType, IntArrayType, IntType, JeffType, QubitType,
-    QuregType,
+    QuregType, is_valid_float_width, is_valid_int_width,
 };
