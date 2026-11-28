@@ -22,6 +22,7 @@ use crate::{
     types::JeffType,
 };
 
+#[deprecated(note = "use deserialize_from_bytes for JEFF binary input")]
 pub fn deserialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
     module.validate()?;
     let mut rebuilt = module.clone();
@@ -43,13 +44,21 @@ pub fn deserialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
     Ok(rebuilt)
 }
 
+#[deprecated(
+    note = "use deserialize_module for in-memory normalization or deserialize_from_bytes for JEFF binaries"
+)]
 pub fn deserialize_jeff_module(module: &JeffModule) -> JeffResult<JeffModule> {
-    deserialize_module(module)
+    module.validate()?;
+    Ok(module.clone())
 }
 
 /// Read and import a JEFF binary file.
 pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
-    let bytes = fs::read(path)?;
+    let path = path.as_ref();
+    let bytes = fs::read(path).map_err(|error| JeffPlironError::ReadFileFailed {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
     deserialize_from_bytes(&bytes)
 }
 

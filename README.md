@@ -71,6 +71,11 @@ let bytes = serialize_to_bytes(&module)?;
 # Ok::<(), jeff_pliron::JeffPlironError>(())
 ```
 
+Use `serialize_to_bytes`/`serialize_to_file` for JEFF binary output and
+`deserialize_from_bytes`/`deserialize_from_file` for JEFF binary input. File
+I/O errors are reported as `ReadFileFailed` or `WriteFileFailed`; malformed
+JEFF content is reported separately as `MalformedJeff`.
+
 The bridge preserves JEFF function-scoped value IDs, region boundaries,
 operation payloads, function kinds, string tables, and typed metadata. It does
 not lower JEFF operations into another source or target dialect.

@@ -1,9 +1,6 @@
 use std::fs;
 
-use jeff_pliron::{
-    JeffFunction, JeffMeta, JeffModule, JeffOp, JeffRegion, JeffValue, StringTable,
-    serialize_jeff_module,
-};
+use jeff_pliron::{JeffFunction, JeffMeta, JeffModule, JeffOp, JeffRegion, JeffValue, StringTable};
 
 fn normalize_metadata(metadata: &[JeffMeta]) -> Vec<(String, String)> {
     let mut entries: Vec<_> = metadata
@@ -154,7 +151,7 @@ fn example_module_round_trips_through_pliron_dialect() {
     );
 
     let roundtrip_bytes =
-        serialize_jeff_module(&lowered).expect("lowered module should serialize back");
+        jeff_pliron::serialize_to_bytes(&lowered).expect("lowered module should serialize back");
     let roundtrip = jeff_pliron::deserialize_from_bytes(&roundtrip_bytes)
         .expect("serialized JEFF bytes should deserialize");
     assert_module_equal(&lowered, &roundtrip, "module round-trip comparison");

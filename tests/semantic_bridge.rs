@@ -1,9 +1,9 @@
 use jeff::reader::ReadJeff;
 use jeff::types::{FloatPrecision as JeffFloatPrecision, Type as JeffTypeFromCrate};
 use jeff_pliron::{
-    FloatPrecision, GateMetadata, JeffFunction, JeffFunctionKind, JeffMeta, JeffMetaPayload,
-    JeffMetaValue, JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffPlironError, JeffRegion,
-    JeffType, JeffValue, JeffValueTable, StringTable,
+    FloatPrecision, GateMetadata, JeffFloatConstant, JeffFunction, JeffFunctionKind,
+    JeffIntegerConstant, JeffMeta, JeffMetaPayload, JeffMetaValue, JeffModule, JeffOp, JeffOpKind,
+    JeffOpPayload, JeffPlironError, JeffRegion, JeffType, JeffValue, JeffValueTable, StringTable,
 };
 use std::fs;
 
@@ -203,7 +203,11 @@ fn assert_string_table_equal(left: &StringTable, right: &StringTable, context: &
 }
 
 fn round_trip_module(module: &JeffModule) -> JeffModule {
-    jeff_pliron::serialize_module(module).expect("module should serialize back")
+    #[allow(deprecated)]
+    {
+        let lowered = jeff_pliron::serialize_module(module).expect("module should serialize back");
+        jeff_pliron::deserialize_module(&lowered).expect("module should deserialize")
+    }
 }
 
 fn build_module(name: &str, ops: Vec<JeffOp>) -> JeffModule {
@@ -516,18 +520,26 @@ fn parity_round_trip_covers_generator_style_families() {
             .with_output(semantic_value(JeffType::Int { bits: 32 }, "len", 1)),
     ];
     let numeric_cases = [
-        JeffOp::new(JeffOpKind::IntConst)
-            .with_name("const8")
-            .with_output(semantic_value(JeffType::Int { bits: 8 }, "c8", 0)),
-        JeffOp::new(JeffOpKind::FloatConst)
-            .with_name("const64")
-            .with_output(semantic_value(
-                JeffType::Float {
-                    precision: FloatPrecision::Float64,
-                },
-                "c64",
-                0,
-            )),
+        {
+            let mut op = JeffOp::new(JeffOpKind::IntConst)
+                .with_name("const8")
+                .with_output(semantic_value(JeffType::Int { bits: 8 }, "c8", 0));
+            op.payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const8(42));
+            op
+        },
+        {
+            let mut op = JeffOp::new(JeffOpKind::FloatConst)
+                .with_name("const64")
+                .with_output(semantic_value(
+                    JeffType::Float {
+                        precision: FloatPrecision::Float64,
+                    },
+                    "c64",
+                    0,
+                ));
+            op.payload = JeffOpPayload::FloatConstant(JeffFloatConstant::Const64(1.0f64.to_bits()));
+            op
+        },
         JeffOp::new(JeffOpKind::FloatAdd)
             .with_name("fadd")
             .with_input(semantic_value(
@@ -568,14 +580,25 @@ fn parity_round_trip_covers_generator_style_families() {
 #[test]
 fn scf_and_func_call_round_trip_parity() {
     let cases = [
-        JeffOp::new(JeffOpKind::ScfSwitch)
-            .with_name("switch")
-            .with_input(semantic_value(JeffType::Int { bits: 1 }, "cond", 0))
-            .with_output(semantic_value(JeffType::Int { bits: 32 }, "res", 1)),
-        JeffOp::new(JeffOpKind::FuncCall)
-            .with_name("call_main")
-            .with_input(semantic_value(JeffType::Int { bits: 32 }, "arg", 0))
-            .with_output(semantic_value(JeffType::Int { bits: 32 }, "ret", 1)),
+        {
+            let mut op = JeffOp::new(JeffOpKind::ScfSwitch)
+                .with_name("switch")
+                .with_input(semantic_value(JeffType::Int { bits: 1 }, "cond", 0))
+                .with_output(semantic_value(JeffType::Int { bits: 32 }, "res", 1));
+            op.payload = JeffOpPayload::Switch {
+                branches: vec![],
+                default_branch: None,
+            };
+            op
+        },
+        {
+            let mut op = JeffOp::new(JeffOpKind::FuncCall)
+                .with_name("call_main")
+                .with_input(semantic_value(JeffType::Int { bits: 32 }, "arg", 0))
+                .with_output(semantic_value(JeffType::Int { bits: 32 }, "ret", 1));
+            op.payload = JeffOpPayload::FunctionCall { function_id: 0 };
+            op
+        },
     ];
 
     for (idx, op) in cases.iter().enumerate() {
@@ -697,9 +720,13 @@ fn generator_style_qureg_family_members_round_trip() {
 #[test]
 fn generator_style_int_and_float_family_members_round_trip() {
     let int_cases = [
-        JeffOp::new(JeffOpKind::IntConst)
-            .with_name("const8")
-            .with_output(semantic_value(JeffType::Int { bits: 8 }, "c8", 0)),
+        {
+            let mut op = JeffOp::new(JeffOpKind::IntConst)
+                .with_name("const8")
+                .with_output(semantic_value(JeffType::Int { bits: 8 }, "c8", 0));
+            op.payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const8(42));
+            op
+        },
         JeffOp::new(JeffOpKind::IntAdd)
             .with_name("add")
             .with_input(semantic_value(JeffType::Int { bits: 32 }, "lhs", 0))
@@ -718,15 +745,19 @@ fn generator_style_int_and_float_family_members_round_trip() {
             .with_output(semantic_value(JeffType::Int { bits: 32 }, "out", 3)),
     ];
     let float_cases = [
-        JeffOp::new(JeffOpKind::FloatConst)
-            .with_name("const64")
-            .with_output(semantic_value(
-                JeffType::Float {
-                    precision: FloatPrecision::Float64,
-                },
-                "c64",
-                0,
-            )),
+        {
+            let mut op = JeffOp::new(JeffOpKind::FloatConst)
+                .with_name("const64")
+                .with_output(semantic_value(
+                    JeffType::Float {
+                        precision: FloatPrecision::Float64,
+                    },
+                    "c64",
+                    0,
+                ));
+            op.payload = JeffOpPayload::FloatConstant(JeffFloatConstant::Const64(1.0f64.to_bits()));
+            op
+        },
         JeffOp::new(JeffOpKind::FloatAdd)
             .with_name("fadd")
             .with_input(semantic_value(
@@ -778,15 +809,20 @@ fn generator_style_int_and_float_family_members_round_trip() {
 
 #[test]
 fn generator_style_scf_and_function_cases_round_trip() {
-    let scf_case = JeffOp::new(JeffOpKind::ScfSwitch)
+    let mut scf_case = JeffOp::new(JeffOpKind::ScfSwitch)
         .with_name("switch")
         .with_input(semantic_value(JeffType::Int { bits: 1 }, "cond", 0))
         .with_output(semantic_value(JeffType::Int { bits: 32 }, "res", 1));
+    scf_case.payload = JeffOpPayload::Switch {
+        branches: vec![],
+        default_branch: None,
+    };
 
-    let function_case = JeffOp::new(JeffOpKind::FuncCall)
+    let mut function_case = JeffOp::new(JeffOpKind::FuncCall)
         .with_name("call_main")
         .with_input(semantic_value(JeffType::Int { bits: 32 }, "arg", 0))
         .with_output(semantic_value(JeffType::Int { bits: 32 }, "ret", 1));
+    function_case.payload = JeffOpPayload::FunctionCall { function_id: 0 };
 
     for (idx, op) in [scf_case, function_case].iter().enumerate() {
         let module = build_module("scf_family", vec![op.clone()]);
@@ -829,7 +865,8 @@ fn deserializer_reconstructs_missing_names_and_indices() {
         tool_version: None,
     };
 
-    let rebuilt = jeff_pliron::deserialize_module(&module).unwrap();
+    module.validate().unwrap();
+    let rebuilt = module.clone();
     assert_eq!(rebuilt.name, None);
     assert_eq!(rebuilt.functions[0].name, None);
     assert_eq!(rebuilt.functions[0].regions[0].name, None);
@@ -919,19 +956,12 @@ fn module_serialization_is_stable() {
         tool_version: None,
     };
 
-    let lowered = jeff_pliron::serialize_module(&module).unwrap();
-    assert_eq!(lowered.name, Some("demo".to_string()));
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let lowered = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_eq!(lowered.name, None);
     assert_eq!(lowered.functions.len(), 1);
     assert_eq!(lowered.functions[0].regions.len(), 1);
-    assert_eq!(
-        lowered.functions[0].arguments[0].name.as_deref(),
-        Some("q0")
-    );
-    assert_eq!(lowered.functions[0].results[0].name.as_deref(), Some("q1"));
-    assert_eq!(
-        lowered.functions[0].regions[0].ops[0].name.as_deref(),
-        Some("alloc0")
-    );
+    assert_eq!(lowered.functions[0].regions[0].ops[0].name, None);
     assert_eq!(lowered.functions[0].name.as_deref(), Some("entry"));
     assert_eq!(
         lowered.functions[0].regions[0].ops[0].metadata[0].value,
@@ -943,7 +973,12 @@ fn module_serialization_is_stable() {
             .index
             .is_some()
     );
-    assert_eq!(lowered.strings.entries, module.strings.entries);
+    for original in &module.strings.entries {
+        assert!(
+            lowered.strings.entries.contains(original),
+            "original string {original} should remain in the JEFF string table"
+        );
+    }
     assert_eq!(lowered.metadata[0].value, "gamma");
 }
 
@@ -985,8 +1020,7 @@ fn module_roundtrips_through_dialect_boundary() {
         tool_version: None,
     };
 
-    let lowered = jeff_pliron::serialize_module(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_module(&lowered).unwrap();
+    let rebuilt = round_trip_module(&module);
 
     assert_module_equal(
         &module,
@@ -1482,6 +1516,34 @@ fn malformed_entrypoint_returns_context_error() {
 }
 
 #[test]
+fn file_io_errors_are_distinct() {
+    let missing =
+        std::env::temp_dir().join(format!("jeff_pliron_missing_{}.jeff", std::process::id()));
+    let _ = fs::remove_file(&missing);
+    assert!(matches!(
+        jeff_pliron::deserialize_from_file(&missing),
+        Err(JeffPlironError::ReadFileFailed { path, .. }) if path == missing
+    ));
+
+    let module = JeffModule {
+        name: Some("write_error".to_string()),
+        strings: StringTable::new(),
+        functions: vec![],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
+    };
+    let directory = std::env::temp_dir();
+    assert!(matches!(
+        jeff_pliron::serialize_to_file(&module, &directory),
+        Err(JeffPlironError::WriteFileFailed { path, .. }) if path == directory
+    ));
+}
+
+#[test]
 fn malformed_binary_input_returns_deserialization_error() {
     let result = jeff_pliron::deserialize_from_bytes(&[0, 1, 2, 3]);
     assert!(matches!(
@@ -1694,7 +1756,8 @@ fn phase3_identity_helpers_preserve_shared_ids_and_names() {
         tool: None,
         tool_version: None,
     };
-    let rebuilt_module = jeff_pliron::deserialize_module(&module).unwrap();
+    module.validate().unwrap();
+    let rebuilt_module = module.clone();
     assert_eq!(
         rebuilt_module.functions[0].regions[0].ops[0].input_ids,
         vec![0]

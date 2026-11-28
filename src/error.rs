@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -53,15 +54,13 @@ pub enum JeffPlironError {
     InvalidRepresentability(String, String),
     #[error("malformed JEFF at {context}: {reason}")]
     MalformedJeff { context: String, reason: String },
+    #[error("failed to read JEFF file {path}: {reason}")]
+    ReadFileFailed { path: PathBuf, reason: String },
+    #[error("failed to write JEFF file {path}: {reason}")]
+    WriteFileFailed { path: PathBuf, reason: String },
 }
 
 pub type JeffResult<T> = Result<T, JeffPlironError>;
-
-impl From<std::io::Error> for JeffPlironError {
-    fn from(error: std::io::Error) -> Self {
-        JeffPlironError::SerializationFailed(error.to_string())
-    }
-}
 
 impl From<jeff::JeffError> for JeffPlironError {
     fn from(error: jeff::JeffError) -> Self {

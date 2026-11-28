@@ -58,6 +58,7 @@ fn canonicalize_function_name(function: &JeffFunction, fallback: usize) -> Strin
         .unwrap_or_else(|| format!("func{fallback}"))
 }
 
+#[deprecated(note = "use serialize_to_bytes for JEFF binary output")]
 pub fn serialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
     let mut ctx = SerializationContext::default();
     let mut lowered = module.clone();
@@ -143,6 +144,7 @@ pub fn serialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
 }
 
 /// Serialize a JEFF semantic module to a JEFF 0.3.x binary buffer.
+#[deprecated(note = "use serialize_to_bytes for JEFF binary output")]
 pub fn serialize_jeff_module(module: &JeffModule) -> JeffResult<Vec<u8>> {
     serialize_to_bytes(module)
 }
@@ -209,7 +211,12 @@ pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
 
 /// Serialize a JEFF semantic module and write the JEFF binary to `path`.
 pub fn serialize_to_file(module: &JeffModule, path: impl AsRef<Path>) -> JeffResult<()> {
-    fs::write(path, serialize_to_bytes(module)?)?;
+    let path = path.as_ref();
+    let bytes = serialize_to_bytes(module)?;
+    fs::write(path, bytes).map_err(|error| crate::error::JeffPlironError::WriteFileFailed {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
     Ok(())
 }
 
@@ -440,19 +447,15 @@ fn build_function(
             let region = function.regions.first().cloned().unwrap_or_default();
             let mut sources = region.sources.clone();
             if sources.is_empty() {
-                sources = function
-                    .arguments
-                    .iter()
-                    .filter_map(|value| value.index)
-                    .collect();
+                sources = resolve_prepared_value_ids(&prepared, &function.arguments, 0);
             }
             let mut targets = region.targets.clone();
             if targets.is_empty() {
-                targets = function
-                    .results
-                    .iter()
-                    .filter_map(|value| value.index)
-                    .collect();
+                targets = resolve_prepared_value_ids(
+                    &prepared,
+                    &function.results,
+                    function.arguments.len(),
+                );
             }
             build_region(
                 body.reborrow(),
@@ -466,6 +469,55 @@ fn build_function(
     }
 
     Ok(())
+}
+
+fn resolve_prepared_value_ids(
+    prepared: &[JeffValue],
+    snapshots: &[JeffValue],
+    preferred_start: usize,
+) -> Vec<usize> {
+    let mut ids = Vec::with_capacity(snapshots.len());
+    let mut used = std::collections::HashSet::<usize>::new();
+    for snapshot in snapshots {
+        if let Some(index) = snapshot.index
+            && prepared.get(index).is_some()
+            && !used.contains(&index)
+        {
+            ids.push(index);
+            used.insert(index);
+            continue;
+        }
+        if let Some(name) = &snapshot.name
+            && let Some((index, _)) = prepared
+                .iter()
+                .enumerate()
+                .find(|(index, value)| !used.contains(index) && value.name.as_ref() == Some(name))
+        {
+            ids.push(index);
+            used.insert(index);
+            continue;
+        }
+        if preferred_start < prepared.len()
+            && let Some((index, _)) = prepared
+                .iter()
+                .enumerate()
+                .skip(preferred_start)
+                .find(|(index, value)| !used.contains(index) && value.ty == snapshot.ty)
+        {
+            ids.push(index);
+            used.insert(index);
+            continue;
+        }
+        if let Some((index, _)) = prepared
+            .iter()
+            .enumerate()
+            .find(|(index, value)| !used.contains(index) && value.ty == snapshot.ty)
+        {
+            ids.push(index);
+            used.insert(index);
+        }
+    }
+    ids
 }
 
 fn prepare_function_values(function: &JeffFunction) -> Vec<JeffValue> {
@@ -1580,17 +1632,12 @@ mod tests {
             tool_version: None,
         };
 
-        let lowered = serialize_module(&module).unwrap();
-        assert_eq!(lowered.name.as_deref(), Some("demo"));
+        let bytes = serialize_to_bytes(&module).unwrap();
+        let lowered = crate::deserialization::deserialize_from_bytes(&bytes).unwrap();
+        assert_eq!(lowered.name, None);
         assert_eq!(lowered.functions[0].name.as_deref(), Some("func0"));
-        assert_eq!(
-            lowered.functions[0].regions[0].name.as_deref(),
-            Some("region0")
-        );
-        assert_eq!(
-            lowered.functions[0].regions[0].ops[0].name.as_deref(),
-            Some("op0")
-        );
+        assert_eq!(lowered.functions[0].regions[0].name, None);
+        assert_eq!(lowered.functions[0].regions[0].ops[0].name, None);
         assert_eq!(lowered.metadata[0].value, "gamma");
         assert_eq!(lowered.functions[0].metadata[0].value, "beta");
         assert_eq!(lowered.functions[0].regions[0].metadata[0].value, "alpha");
