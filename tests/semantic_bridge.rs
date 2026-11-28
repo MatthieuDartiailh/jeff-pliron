@@ -1035,6 +1035,151 @@ fn module_roundtrips_through_dialect_boundary() {
 }
 
 #[test]
+fn phase2_unnamed_function_round_trips() {
+    let module = JeffModule {
+        name: Some("unnamed".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: None,
+            kind: Some(JeffFunctionKind::Declaration),
+            values: Default::default(),
+            arguments: vec![],
+            results: vec![],
+            regions: vec![],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_eq!(rebuilt.functions[0].name.as_deref(), Some("func0"));
+}
+
+#[test]
+fn phase2_typed_metadata_round_trips_exactly() {
+    let variants = [
+        JeffMetaValue::Bool(true),
+        JeffMetaValue::I64(-123),
+        JeffMetaValue::U64(123),
+        JeffMetaValue::F32(0x3f800000),
+        JeffMetaValue::F64(0x3ff0000000000000),
+        JeffMetaValue::Bytes(vec![0, 1, 2, 3]),
+        JeffMetaValue::Text("text".to_string()),
+        JeffMetaValue::Null,
+    ];
+    let module = JeffModule {
+        name: Some("metadata".to_string()),
+        strings: StringTable::new(),
+        functions: vec![],
+        metadata: vec![],
+        metadata_payload: variants
+            .iter()
+            .enumerate()
+            .map(|(index, value)| JeffMetaPayload {
+                name: format!("field{index}"),
+                value: value.clone(),
+            })
+            .collect(),
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
+    };
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_eq!(rebuilt.metadata_payload, module.metadata_payload);
+}
+
+#[test]
+fn phase2_merged_metadata_prefers_typed_payload() {
+    let module = JeffModule {
+        name: Some("merged".to_string()),
+        strings: StringTable::new(),
+        functions: vec![],
+        metadata: vec![JeffMeta {
+            name: "flag".to_string(),
+            value: "legacy".to_string(),
+        }],
+        metadata_payload: vec![JeffMetaPayload {
+            name: "flag".to_string(),
+            value: JeffMetaValue::Bool(true),
+        }],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
+    };
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_eq!(rebuilt.metadata_payload.len(), 1);
+    assert_eq!(rebuilt.metadata_payload[0].value, JeffMetaValue::Bool(true));
+}
+
+#[test]
+fn phase2_value_metadata_round_trips() {
+    let mut value = JeffValue::named(JeffType::Qubit, "q0").with_index(0);
+    value.metadata_payload.push(JeffMetaPayload {
+        name: "wire-role".to_string(),
+        value: JeffMetaValue::U64(7),
+    });
+    let module = JeffModule {
+        name: Some("value_metadata".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Declaration),
+            values: Default::default(),
+            arguments: vec![value.clone()],
+            results: vec![],
+            regions: vec![],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_eq!(
+        rebuilt.functions[0].arguments[0].metadata_payload,
+        module.functions[0].arguments[0].metadata_payload
+    );
+}
+
+#[test]
+fn phase2_unsupported_metadata_is_rejected() {
+    let module = JeffModule {
+        name: Some("unsupported".to_string()),
+        strings: StringTable::new(),
+        functions: vec![],
+        metadata: vec![],
+        metadata_payload: vec![JeffMetaPayload {
+            name: "unsupported".to_string(),
+            value: JeffMetaValue::Unsupported("diagnostic".to_string()),
+        }],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        jeff_pliron::serialize_to_bytes(&module),
+        Err(jeff_pliron::JeffPlironError::InvalidMetadataPayload { .. })
+    ));
+}
+
+#[test]
 fn binary_serializer_emits_upstream_readable_jeff() {
     let mut strings = StringTable::new();
     strings.intern("demo");

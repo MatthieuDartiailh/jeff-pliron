@@ -256,6 +256,11 @@ pub(crate) fn deserialize_module_from_upstream(
         .functions()
         .map(|function| deserialize_upstream_function(&function))
         .collect::<Result<Vec<_>, _>>()?;
+    let entrypoint = if functions.is_empty() {
+        None
+    } else {
+        Some(module.entrypoint_id())
+    };
     Ok(JeffModule {
         name: None,
         strings,
@@ -263,7 +268,7 @@ pub(crate) fn deserialize_module_from_upstream(
         metadata,
         metadata_payload,
         version: Some(module.version()),
-        entrypoint: Some(module.entrypoint_id()),
+        entrypoint,
         tool: {
             let tool = module.tool();
             (!tool.is_empty()).then(|| tool.to_string())
@@ -749,6 +754,19 @@ fn raw_metadata(
         let pointer = entry.get_value();
         let value = if pointer.is_null() {
             JeffMetaValue::Null
+        } else if let Ok(data) = pointer.get_as::<capnp::data::Reader>() {
+            if let Some(tagged) = crate::attributes::decode_tagged_metadata(data) {
+                tagged
+            } else if let Ok(text) = pointer.get_as::<capnp::text::Reader>() {
+                match text.to_str() {
+                    Ok(value) => JeffMetaValue::Text(value.to_string()),
+                    Err(error) => JeffMetaValue::Unsupported(format!(
+                        "JEFF metadata text payload is not valid UTF-8: {error}"
+                    )),
+                }
+            } else {
+                JeffMetaValue::Bytes(data.to_vec())
+            }
         } else if let Ok(text) = pointer.get_as::<capnp::text::Reader>() {
             match text.to_str() {
                 Ok(value) => JeffMetaValue::Text(value.to_string()),
@@ -756,8 +774,6 @@ fn raw_metadata(
                     "JEFF metadata text payload is not valid UTF-8: {error}"
                 )),
             }
-        } else if let Ok(data) = pointer.get_as::<capnp::data::Reader>() {
-            JeffMetaValue::Bytes(data.to_vec())
         } else {
             match pointer.target_size() {
                 Ok(size) => JeffMetaValue::Unsupported(format!(

@@ -29,6 +29,97 @@ pub enum JeffMetaValue {
     Unsupported(String),
 }
 
+pub(crate) const META_TAG_PREFIX: &[u8] = b"JEFFM1\0";
+
+pub(crate) fn encode_tagged_metadata(value: &JeffMetaValue) -> Option<Vec<u8>> {
+    match value {
+        JeffMetaValue::Bool(value) => {
+            let mut bytes = META_TAG_PREFIX.to_vec();
+            bytes.push(b'b');
+            bytes.push(if *value { 1 } else { 0 });
+            Some(bytes)
+        }
+        JeffMetaValue::I64(value) => {
+            let mut bytes = META_TAG_PREFIX.to_vec();
+            bytes.push(b'i');
+            bytes.extend_from_slice(&value.to_le_bytes());
+            Some(bytes)
+        }
+        JeffMetaValue::U64(value) => {
+            let mut bytes = META_TAG_PREFIX.to_vec();
+            bytes.push(b'u');
+            bytes.extend_from_slice(&value.to_le_bytes());
+            Some(bytes)
+        }
+        JeffMetaValue::F32(value) => {
+            let mut bytes = META_TAG_PREFIX.to_vec();
+            bytes.push(b'f');
+            bytes.extend_from_slice(&value.to_le_bytes());
+            Some(bytes)
+        }
+        JeffMetaValue::F64(value) => {
+            let mut bytes = META_TAG_PREFIX.to_vec();
+            bytes.push(b'd');
+            bytes.extend_from_slice(&value.to_le_bytes());
+            Some(bytes)
+        }
+        JeffMetaValue::Bytes(bytes) => {
+            let mut encoded = META_TAG_PREFIX.to_vec();
+            encoded.push(b'B');
+            let len = bytes.len() as u64;
+            encoded.extend_from_slice(&len.to_le_bytes());
+            encoded.extend_from_slice(bytes);
+            Some(encoded)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn decode_tagged_metadata(bytes: &[u8]) -> Option<JeffMetaValue> {
+    if bytes.len() < META_TAG_PREFIX.len() + 1 || &bytes[..META_TAG_PREFIX.len()] != META_TAG_PREFIX
+    {
+        return None;
+    }
+    let kind = bytes[META_TAG_PREFIX.len()];
+    match kind {
+        b'b' if bytes.len() == META_TAG_PREFIX.len() + 2 => {
+            Some(JeffMetaValue::Bool(bytes[META_TAG_PREFIX.len() + 1] != 0))
+        }
+        b'i' if bytes.len() == META_TAG_PREFIX.len() + 9 => {
+            let mut payload = [0u8; 8];
+            payload.copy_from_slice(&bytes[META_TAG_PREFIX.len() + 1..]);
+            Some(JeffMetaValue::I64(i64::from_le_bytes(payload)))
+        }
+        b'u' if bytes.len() == META_TAG_PREFIX.len() + 9 => {
+            let mut payload = [0u8; 8];
+            payload.copy_from_slice(&bytes[META_TAG_PREFIX.len() + 1..]);
+            Some(JeffMetaValue::U64(u64::from_le_bytes(payload)))
+        }
+        b'f' if bytes.len() == META_TAG_PREFIX.len() + 5 => {
+            let mut payload = [0u8; 4];
+            payload.copy_from_slice(&bytes[META_TAG_PREFIX.len() + 1..]);
+            Some(JeffMetaValue::F32(u32::from_le_bytes(payload)))
+        }
+        b'd' if bytes.len() == META_TAG_PREFIX.len() + 9 => {
+            let mut payload = [0u8; 8];
+            payload.copy_from_slice(&bytes[META_TAG_PREFIX.len() + 1..]);
+            Some(JeffMetaValue::F64(u64::from_le_bytes(payload)))
+        }
+        b'B' if bytes.len() >= META_TAG_PREFIX.len() + 9 => {
+            let mut len_bytes = [0u8; 8];
+            let start = META_TAG_PREFIX.len() + 1;
+            len_bytes.copy_from_slice(&bytes[start..start + 8]);
+            let len = u64::from_le_bytes(len_bytes) as usize;
+            if len == bytes.len() - start - 8 {
+                Some(JeffMetaValue::Bytes(bytes[start + 8..].to_vec()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 impl From<String> for JeffMetaValue {
     fn from(value: String) -> Self {
         Self::Text(value)

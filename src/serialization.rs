@@ -180,12 +180,11 @@ pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
         }
     }
 
+    let entries = merged_metadata_entries(&module.metadata, &module.metadata_payload);
     build_metadata_list(
-        root.reborrow()
-            .init_metadata(module.metadata_payload.len().max(module.metadata.len()) as u32),
+        root.reborrow().init_metadata(entries.len() as u32),
         &mut strings,
-        &module.metadata,
-        &module.metadata_payload,
+        &entries,
     )?;
 
     {
@@ -217,17 +216,28 @@ pub fn serialize_to_file(module: &JeffModule, path: impl AsRef<Path>) -> JeffRes
 fn collect_strings(module: &JeffModule) -> StringTable {
     let mut strings = serialize_string_table(&module.strings).unwrap_or_default();
 
-    for function in &module.functions {
+    collect_metadata_strings(&mut strings, &module.metadata, &module.metadata_payload);
+
+    for (function_index, function) in module.functions.iter().enumerate() {
         if let Some(name) = &function.name {
             strings.intern(name);
+        } else {
+            strings.intern(format!("func{function_index}"));
         }
         collect_metadata_strings(&mut strings, &function.metadata, &function.metadata_payload);
+        for value in function
+            .values
+            .entries
+            .iter()
+            .chain(&function.arguments)
+            .chain(&function.results)
+        {
+            collect_metadata_strings(&mut strings, &value.metadata, &value.metadata_payload);
+        }
         for region in &function.regions {
             collect_region_strings(&mut strings, region);
         }
     }
-
-    collect_metadata_strings(&mut strings, &module.metadata, &module.metadata_payload);
     strings
 }
 
@@ -235,6 +245,9 @@ fn collect_region_strings(strings: &mut StringTable, region: &JeffRegion) {
     collect_metadata_strings(strings, &region.metadata, &region.metadata_payload);
     for op in &region.ops {
         collect_metadata_strings(strings, &op.metadata, &op.metadata_payload);
+        for value in op.inputs.iter().chain(&op.outputs) {
+            collect_metadata_strings(strings, &value.metadata, &value.metadata_payload);
+        }
         match &op.payload {
             JeffOpPayload::Gate(gate) => {
                 if let Some(name) = &gate.gate_name {
@@ -282,25 +295,11 @@ fn collect_metadata_strings(
 fn build_metadata_list(
     mut list: capnp::struct_list::Builder<'_, jeff::jeff_capnp::meta::Owned>,
     strings: &mut StringTable,
-    metadata: &[JeffMeta],
-    payload: &[JeffMetaPayload],
+    entries: &[(String, Option<JeffMetaValue>)],
 ) -> JeffResult<()> {
-    let mut entries = Vec::<(String, Option<JeffMetaValue>)>::new();
-    for entry in payload {
-        entries.push((entry.name.clone(), Some(entry.value.clone())));
-    }
-    for entry in metadata {
-        if !entries.iter().any(|(name, _)| name == &entry.name) {
-            entries.push((
-                entry.name.clone(),
-                Some(JeffMetaValue::Text(entry.value.clone())),
-            ));
-        }
-    }
-
-    if entries.len() > list.len() as usize {
+    if entries.len() != list.len() as usize {
         return Err(JeffPlironError::SerializationFailed(format!(
-            "metadata entry count {} exceeds allocated list size {}",
+            "metadata entry count {} does not match allocated list size {}",
             entries.len(),
             list.len()
         )));
@@ -325,37 +324,54 @@ fn build_meta_value(
             let mut builder = pointer.initn_as::<capnp::text::Builder>(text.len() as u32);
             builder.push_str(text);
         }
-        JeffMetaValue::Bytes(bytes) => {
-            let builder = pointer.initn_as::<capnp::data::Builder>(bytes.len() as u32);
-            builder.copy_from_slice(bytes);
-        }
-        JeffMetaValue::Bool(value) => {
-            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<bool>>(1);
-            list.set(0, *value);
-        }
-        JeffMetaValue::I64(value) => {
-            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<i64>>(1);
-            list.set(0, *value);
-        }
-        JeffMetaValue::U64(value) => {
-            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<u64>>(1);
-            list.set(0, *value);
-        }
-        JeffMetaValue::F32(value) => {
-            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<f32>>(1);
-            list.set(0, f32::from_bits(*value));
-        }
-        JeffMetaValue::F64(value) => {
-            let mut list = pointer.initn_as::<capnp::primitive_list::Builder<f64>>(1);
-            list.set(0, f64::from_bits(*value));
+        JeffMetaValue::Bool(_)
+        | JeffMetaValue::I64(_)
+        | JeffMetaValue::U64(_)
+        | JeffMetaValue::F32(_)
+        | JeffMetaValue::F64(_)
+        | JeffMetaValue::Bytes(_) => {
+            if let Some(encoded) = crate::attributes::encode_tagged_metadata(value) {
+                let builder = pointer.initn_as::<capnp::data::Builder>(encoded.len() as u32);
+                builder.copy_from_slice(&encoded);
+            } else {
+                return Err(JeffPlironError::InvalidMetadataPayload {
+                    name: "JEFF metadata".to_string(),
+                    reason: "scalar metadata could not be tagged".to_string(),
+                });
+            }
         }
         JeffMetaValue::Null => {}
         JeffMetaValue::Unsupported(reason) => {
-            let mut builder = pointer.initn_as::<capnp::text::Builder>(reason.len() as u32);
-            builder.push_str(reason);
+            return Err(JeffPlironError::InvalidMetadataPayload {
+                name: "JEFF metadata".to_string(),
+                reason: reason.clone(),
+            });
         }
     }
     Ok(())
+}
+
+fn merged_metadata_entries(
+    metadata: &[JeffMeta],
+    payload: &[JeffMetaPayload],
+) -> Vec<(String, Option<JeffMetaValue>)> {
+    let mut entries = Vec::<(String, Option<JeffMetaValue>)>::new();
+    for entry in payload {
+        if let Some((_, existing)) = entries.iter_mut().find(|(name, _)| name == &entry.name) {
+            *existing = Some(entry.value.clone());
+        } else {
+            entries.push((entry.name.clone(), Some(entry.value.clone())));
+        }
+    }
+    for entry in metadata {
+        if !entries.iter().any(|(name, _)| name == &entry.name) {
+            entries.push((
+                entry.name.clone(),
+                Some(JeffMetaValue::Text(entry.value.clone())),
+            ));
+        }
+    }
+    entries
 }
 
 fn build_function(
@@ -369,13 +385,11 @@ fn build_function(
         .clone()
         .unwrap_or_else(|| format!("func{function_index}"));
     raw_function.set_name(strings.intern(name) as u16);
+    let entries = merged_metadata_entries(&function.metadata, &function.metadata_payload);
     build_metadata_list(
-        raw_function
-            .reborrow()
-            .init_metadata(function.metadata_payload.len().max(function.metadata.len()) as u32),
+        raw_function.reborrow().init_metadata(entries.len() as u32),
         strings,
-        &function.metadata,
-        &function.metadata_payload,
+        &entries,
     )?;
 
     let kind = function.kind.unwrap_or({
@@ -540,13 +554,11 @@ fn build_value(
     strings: &mut StringTable,
 ) -> JeffResult<()> {
     build_type(raw_value.reborrow().init_type(), &value.ty)?;
+    let entries = merged_metadata_entries(&value.metadata, &value.metadata_payload);
     build_metadata_list(
-        raw_value
-            .reborrow()
-            .init_metadata(value.metadata_payload.len().max(value.metadata.len()) as u32),
+        raw_value.reborrow().init_metadata(entries.len() as u32),
         strings,
-        &value.metadata,
-        &value.metadata_payload,
+        &entries,
     )
 }
 
@@ -612,13 +624,11 @@ fn build_region(
             raw_targets.set(index as u32, *value_id as u32);
         }
     }
+    let entries = merged_metadata_entries(&region.metadata, &region.metadata_payload);
     build_metadata_list(
-        raw_region
-            .reborrow()
-            .init_metadata(region.metadata_payload.len().max(region.metadata.len()) as u32),
+        raw_region.reborrow().init_metadata(entries.len() as u32),
         strings,
-        &region.metadata,
-        &region.metadata_payload,
+        &entries,
     )?;
     {
         let mut raw_ops = raw_region
@@ -717,13 +727,11 @@ fn build_op(
     };
     let mut combined_metadata = gate_meta;
     combined_metadata.extend(op.metadata.clone());
+    let entries = merged_metadata_entries(&combined_metadata, &op.metadata_payload);
     build_metadata_list(
-        raw_op
-            .reborrow()
-            .init_metadata(op.metadata_payload.len().max(combined_metadata.len()) as u32),
+        raw_op.reborrow().init_metadata(entries.len() as u32),
         strings,
-        &combined_metadata,
-        &op.metadata_payload,
+        &entries,
     )?;
 
     build_instruction(raw_op.init_instruction(), op, values, strings)
