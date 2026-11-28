@@ -761,38 +761,13 @@ fn validate_function_argument_value_snapshot(
                     reason: "argument/result ID is outside the canonical value table".to_string(),
                 });
             };
-            if table_value.ty != value.ty {
-                return Err(JeffPlironError::ValueSnapshotMismatch {
-                    function: function_name.to_string(),
-                    value_id: index,
-                    reason: format!(
-                        "argument/result type {} conflicts with table type {}",
-                        value.ty, table_value.ty
-                    ),
-                });
-            }
-            if let Some(name) = &value.name
-                && let Some(table_name) = &table_value.name
-                && name != table_name
-            {
-                return Err(JeffPlironError::ValueSnapshotMismatch {
-                    function: function_name.to_string(),
-                    value_id: index,
-                    reason: format!(
-                        "argument/result name {name} conflicts with table name {table_name}"
-                    ),
-                });
-            }
-            if value.metadata != table_value.metadata
-                || value.metadata_payload != table_value.metadata_payload
-            {
-                return Err(JeffPlironError::ValueSnapshotMismatch {
-                    function: function_name.to_string(),
-                    value_id: index,
-                    reason: "argument/result metadata conflicts with canonical table metadata"
-                        .to_string(),
-                });
-            }
+            validate_canonical_value_snapshot(
+                function_name,
+                "argument/result",
+                index,
+                value,
+                table_value,
+            )?;
         } else {
             return Err(JeffPlironError::ValueSnapshotMismatch {
                 function: function_name.to_string(),
@@ -800,6 +775,52 @@ fn validate_function_argument_value_snapshot(
                 reason: "argument/result is missing a canonical value ID".to_string(),
             });
         }
+    }
+    Ok(())
+}
+
+fn validate_canonical_value_snapshot(
+    function_name: &str,
+    role: &str,
+    id: usize,
+    snapshot: &JeffValue,
+    table_value: &JeffValue,
+) -> JeffResult<()> {
+    if snapshot.index.is_some_and(|snapshot_id| snapshot_id != id) {
+        return Err(JeffPlironError::ValueSnapshotMismatch {
+            function: function_name.to_string(),
+            value_id: id,
+            reason: format!("{role} snapshot index conflicts with authoritative canonical ID"),
+        });
+    }
+    if table_value.ty != snapshot.ty {
+        return Err(JeffPlironError::ValueSnapshotMismatch {
+            function: function_name.to_string(),
+            value_id: id,
+            reason: format!(
+                "{role} snapshot type {} conflicts with table type {}",
+                snapshot.ty, table_value.ty
+            ),
+        });
+    }
+    if snapshot.name != table_value.name {
+        return Err(JeffPlironError::ValueSnapshotMismatch {
+            function: function_name.to_string(),
+            value_id: id,
+            reason: format!(
+                "{role} snapshot name {:?} conflicts with table name {:?}",
+                snapshot.name, table_value.name
+            ),
+        });
+    }
+    if snapshot.metadata != table_value.metadata
+        || snapshot.metadata_payload != table_value.metadata_payload
+    {
+        return Err(JeffPlironError::ValueSnapshotMismatch {
+            function: function_name.to_string(),
+            value_id: id,
+            reason: format!("{role} snapshot metadata conflicts with canonical table metadata"),
+        });
     }
     Ok(())
 }
@@ -1241,46 +1262,14 @@ fn validate_op_snapshot(
                     ),
                 });
             }
-            if let Some(table_value) = function.values.entries.get(id)
-                && table_value.ty != snapshot.ty
-            {
-                return Err(JeffPlironError::ValueSnapshotMismatch {
-                    function: function_name.to_string(),
-                    value_id: id,
-                    reason: format!(
-                        "{} snapshot type {} conflicts with table type {}",
-                        if outputs { "output" } else { "input" },
-                        snapshot.ty,
-                        table_value.ty
-                    ),
-                });
-            }
             if let Some(table_value) = function.values.entries.get(id) {
-                if let Some(name) = &snapshot.name
-                    && let Some(table_name) = &table_value.name
-                    && name != table_name
-                {
-                    return Err(JeffPlironError::ValueSnapshotMismatch {
-                        function: function_name.to_string(),
-                        value_id: id,
-                        reason: format!(
-                            "{} snapshot name {name} conflicts with table name {table_name}",
-                            if outputs { "output" } else { "input" }
-                        ),
-                    });
-                }
-                if snapshot.metadata != table_value.metadata
-                    || snapshot.metadata_payload != table_value.metadata_payload
-                {
-                    return Err(JeffPlironError::ValueSnapshotMismatch {
-                        function: function_name.to_string(),
-                        value_id: id,
-                        reason: format!(
-                            "{} snapshot metadata conflicts with canonical table metadata",
-                            if outputs { "output" } else { "input" }
-                        ),
-                    });
-                }
+                validate_canonical_value_snapshot(
+                    function_name,
+                    if outputs { "output" } else { "input" },
+                    id,
+                    snapshot,
+                    table_value,
+                )?;
             }
         } else if !function.values.entries.is_empty() {
             return Err(JeffPlironError::ValueSnapshotMismatch {

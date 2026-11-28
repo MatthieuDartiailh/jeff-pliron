@@ -1553,6 +1553,92 @@ fn module_validation_rejects_snapshot_table_conflicts() {
 }
 
 #[test]
+fn module_validation_rejects_complete_snapshot_conflicts() {
+    let mut values = JeffValueTable::default();
+    values.push(
+        JeffValue::named(JeffType::Qubit, "q0")
+            .with_index(0)
+            .with_metadata("wire.meta", "table"),
+    );
+
+    let mut argument = JeffValue::named(JeffType::Qubit, "q1").with_index(0);
+    argument.metadata = vec![JeffMeta {
+        name: "wire.meta".to_string(),
+        value: "argument".to_string(),
+    }];
+    let argument_module = JeffModule {
+        name: Some("argument_snapshot_conflict".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values: values.clone(),
+            arguments: vec![argument],
+            results: vec![],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![0],
+                targets: vec![],
+                ops: vec![],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        argument_module.validate(),
+        Err(jeff_pliron::JeffPlironError::ValueSnapshotMismatch { .. })
+    ));
+
+    let mut op = JeffOp::new(JeffOpKind::X);
+    op.input_ids = vec![0];
+    op.inputs = vec![
+        JeffValue::named(JeffType::Qubit, "q0")
+            .with_index(0)
+            .with_metadata("wire.meta", "snapshot"),
+    ];
+    let op_module = JeffModule {
+        name: Some("operation_snapshot_conflict".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values,
+            arguments: vec![],
+            results: vec![],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![],
+                targets: vec![],
+                ops: vec![op],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        op_module.validate(),
+        Err(jeff_pliron::JeffPlironError::ValueSnapshotMismatch { .. })
+    ));
+}
+
+#[test]
 fn module_validation_rejects_function_shapes_and_payloads() {
     let declaration = JeffFunction {
         name: Some("decl".to_string()),
