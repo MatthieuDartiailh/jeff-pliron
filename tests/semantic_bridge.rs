@@ -5,6 +5,7 @@ use jeff_pliron::{
     JeffMetaValue, JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffRegion, JeffType, JeffValue,
     JeffValueTable, StringTable,
 };
+use std::fs;
 
 fn normalize_metadata(metadata: &[JeffMeta]) -> Vec<(String, String)> {
     let mut entries: Vec<_> = metadata
@@ -1079,7 +1080,7 @@ fn binary_serializer_emits_upstream_readable_jeff() {
         }],
         metadata_payload: Vec::new(),
         version: Some(semver::Version::new(0, 3, 1)),
-        entrypoint: Some(0),
+        entrypoint: None,
         tool: Some("jeff-pliron".to_string()),
         tool_version: Some("0.1.0".to_string()),
     };
@@ -1100,6 +1101,78 @@ fn binary_serializer_emits_upstream_readable_jeff() {
         Some(JeffFunctionKind::Definition)
     );
     assert_eq!(rebuilt.functions[0].values.entries.len(), 2);
+}
+
+#[test]
+fn binary_file_serializer_writes_jeff_binary() {
+    let module = JeffModule {
+        name: Some("file".to_string()),
+        strings: StringTable::new(),
+        functions: vec![],
+        metadata: Vec::new(),
+        metadata_payload: Vec::new(),
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: None,
+        tool: None,
+        tool_version: None,
+    };
+
+    let path =
+        std::env::temp_dir().join(format!("jeff_pliron_file_test_{}.jeff", std::process::id()));
+    jeff_pliron::serialize_to_file(&module, &path).expect("JEFF file should serialize");
+    let bytes = fs::read(&path).expect("JEFF file should be readable");
+    let _ = fs::remove_file(&path);
+
+    let upstream = jeff::Jeff::read(bytes.as_slice()).expect("file bytes should parse");
+    assert_eq!(upstream.module().function_count(), 0);
+}
+
+#[test]
+fn module_validation_rejects_invalid_value_and_function_references() {
+    let mut call = JeffOp::new(JeffOpKind::FuncCall).with_name("call_missing");
+    call.payload = JeffOpPayload::FunctionCall { function_id: 99 };
+    let mut module = JeffModule {
+        name: Some("invalid".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values: Default::default(),
+            arguments: vec![],
+            results: vec![],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![],
+                targets: vec![],
+                ops: vec![call],
+                metadata: Vec::new(),
+                metadata_payload: Vec::new(),
+            }],
+            metadata: Vec::new(),
+            metadata_payload: Vec::new(),
+        }],
+        metadata: Vec::new(),
+        metadata_payload: Vec::new(),
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+
+    assert!(matches!(
+        module.validate(),
+        Err(jeff_pliron::JeffPlironError::InvalidFunctionId {
+            function_id: 99,
+            ..
+        })
+    ));
+
+    module.functions[0].regions[0].ops.clear();
+    module.functions[0].regions[0].sources = vec![42];
+    assert!(matches!(
+        module.validate(),
+        Err(jeff_pliron::JeffPlironError::InvalidValueId { value_id: 42, .. })
+    ));
 }
 
 #[test]

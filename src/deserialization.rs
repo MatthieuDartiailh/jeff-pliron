@@ -165,11 +165,13 @@ pub fn deserialize_jeff_module(module: &JeffModule) -> JeffResult<JeffModule> {
     deserialize_module(module)
 }
 
+/// Read and import a JEFF binary file.
 pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
     let bytes = fs::read(path)?;
     deserialize_from_bytes(&bytes)
 }
 
+/// Read and import a JEFF binary buffer.
 pub fn deserialize_from_bytes(bytes: &[u8]) -> JeffResult<JeffModule> {
     let jeff = Jeff::read(bytes)?;
     let module = jeff.module();

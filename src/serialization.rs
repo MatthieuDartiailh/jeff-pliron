@@ -142,10 +142,12 @@ pub fn serialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
     Ok(lowered)
 }
 
+/// Serialize a JEFF semantic module to a JEFF 0.3.x binary buffer.
 pub fn serialize_jeff_module(module: &JeffModule) -> JeffResult<Vec<u8>> {
     serialize_to_bytes(module)
 }
 
+/// Serialize a JEFF semantic module to a JEFF 0.3.x binary buffer.
 pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
     module.validate()?;
     let mut strings = collect_strings(module);
@@ -206,6 +208,7 @@ pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Serialize a JEFF semantic module and write the JEFF binary to `path`.
 pub fn serialize_to_file(module: &JeffModule, path: impl AsRef<Path>) -> JeffResult<()> {
     fs::write(path, serialize_to_bytes(module)?)?;
     Ok(())

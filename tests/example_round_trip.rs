@@ -1,23 +1,9 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use jeff_pliron::{
     JeffFunction, JeffMeta, JeffModule, JeffOp, JeffRegion, JeffValue, StringTable,
     serialize_jeff_module,
 };
-
-fn ensure_example_file(path: &str) -> std::io::Result<()> {
-    if Path::new(path).exists() {
-        return Ok(());
-    }
-
-    let url = "https://raw.githubusercontent.com/unitaryfoundation/jeff/main/examples/catalyst_tket_opt/catalyst_tket_opt.jeff";
-    let bytes = reqwest::blocking::get(url)
-        .expect("example JEFF file should be downloadable")
-        .bytes()
-        .expect("example JEFF file should be readable");
-    fs::write(path, bytes).expect("example JEFF file should be saved");
-    Ok(())
-}
 
 fn normalize_metadata(metadata: &[JeffMeta]) -> Vec<(String, String)> {
     let mut entries: Vec<_> = metadata
@@ -141,10 +127,11 @@ fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
 
 #[test]
 fn example_module_round_trips_through_pliron_dialect() {
-    let path = "/tmp/catalyst_tket_opt.jeff";
-    ensure_example_file(path).expect("example JEFF file should be available");
-
-    let bytes = fs::read(path).expect("example JEFF file should be available");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/catalyst_tket_opt.jeff"
+    );
+    let bytes = fs::read(fixture).expect("pinned JEFF fixture should be available");
     let from_bytes =
         jeff_pliron::deserialize_from_bytes(&bytes).expect("module should deserialize from bytes");
     from_bytes
@@ -159,7 +146,7 @@ fn example_module_round_trips_through_pliron_dialect() {
     );
 
     let lowered =
-        jeff_pliron::deserialize_from_file(path).expect("module should deserialize from file");
+        jeff_pliron::deserialize_from_file(fixture).expect("module should deserialize from file");
     assert_eq!(from_bytes, lowered, "file and byte import should agree");
     assert!(
         !lowered.functions.is_empty(),

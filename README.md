@@ -45,8 +45,8 @@ This repository is intentionally focused on the semantic bridge layer:
 - `src/types.rs` — JEFF semantic type model
 - `src/ops.rs` — JEFF op families and value model
 - `src/attributes.rs` — metadata and string table helpers
-- `src/serialization.rs` — JEFF-to-semantic serialization logic
-- `src/deserialization.rs` — semantic-to-JEFF deserialization helpers
+- `src/serialization.rs` — semantic-to-JEFF binary serialization
+- `src/deserialization.rs` — JEFF-to-semantic binary deserialization
 - `src/error.rs` — crate error types
 
 ## Scope boundaries
@@ -54,3 +54,23 @@ This repository is intentionally focused on the semantic bridge layer:
 This crate is not a general-purpose frontend or a full pass-integration layer yet.
 Its goal is to provide a faithful JEFF semantic model for Pliron and a stable
 bridge for Rust-side work built around that schema.
+
+The supported JEFF protocol line is `0.3.x`, pinned to `jeff-v0.3.1`.
+
+## Binary API
+
+```rust
+use jeff_pliron::{deserialize_from_file, serialize_to_bytes};
+
+let module = deserialize_from_file("program.jeff")?;
+module.validate()?;
+let bytes = serialize_to_bytes(&module)?;
+
+// `bytes` is a JEFF 0.3.x Cap'n Proto message and can be read with the
+// `jeff-format` reader or passed back through `deserialize_from_bytes`.
+# Ok::<(), jeff_pliron::JeffPlironError>(())
+```
+
+The bridge preserves JEFF function-scoped value IDs, region boundaries,
+operation payloads, function kinds, string tables, and typed metadata. It does
+not lower JEFF operations into another source or target dialect.

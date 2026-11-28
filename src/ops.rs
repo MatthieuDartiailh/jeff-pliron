@@ -582,8 +582,9 @@ impl JeffRegion {
 }
 
 impl JeffModule {
-    /// Validate cross-references and stable IDs without requiring JEFF binary
-    /// conversion or another dialect.
+    /// Validate JEFF types, stable value IDs, region boundaries, entrypoints,
+    /// and function-call targets without requiring binary conversion or another
+    /// dialect.
     pub fn validate(&self) -> JeffResult<()> {
         if let Some(entrypoint) = self.entrypoint
             && entrypoint as usize >= self.functions.len()
@@ -636,16 +637,12 @@ fn jeff_function_value_count(function: &JeffFunction) -> usize {
         }
     }
     for region in &function.regions {
-        count = count.max(region_source_count(region));
+        count = region_value_count(region, count);
     }
     count
 }
 
-fn region_source_count(region: &JeffRegion) -> usize {
-    let mut count = 0usize;
-    for id in region.sources.iter().chain(&region.targets) {
-        count = count.max(*id + 1);
-    }
+fn region_value_count(region: &JeffRegion, mut count: usize) -> usize {
     for op in &region.ops {
         for id in op.input_ids.iter().chain(&op.output_ids) {
             count = count.max(*id + 1);
@@ -661,18 +658,18 @@ fn region_source_count(region: &JeffRegion) -> usize {
                 default_branch,
             } => {
                 for branch in branches {
-                    count = count.max(region_source_count(branch));
+                    count = region_value_count(branch, count);
                 }
                 if let Some(default) = default_branch {
-                    count = count.max(region_source_count(default));
+                    count = region_value_count(default, count);
                 }
             }
             JeffOpPayload::For { region } => {
-                count = count.max(region_source_count(region));
+                count = region_value_count(region, count);
             }
             JeffOpPayload::While { before, after } => {
-                count = count.max(region_source_count(before));
-                count = count.max(region_source_count(after));
+                count = region_value_count(before, count);
+                count = region_value_count(after, count);
             }
             _ => {}
         }
