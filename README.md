@@ -125,6 +125,25 @@ Placeholder operations are permitted only before the corresponding mapping is
 implemented and must return an explicit unsupported error at the public
 conversion boundary.
 
+The current dialect implements this operation surface:
+
+- each canonical JEFF 0.3.1 union variant is a separate registered Pliron
+  operation named `jeff.<wire_variant>`;
+- compatibility-only helper kinds do not create duplicate operations;
+- operation constructors carry concrete Pliron operand/result `Value` handles
+  and can allocate the exact number of nested regions required by the payload;
+- typed payload attributes are stored with exported `ATTR_*` keys using
+  Pliron's integer, float, boolean, string, vector, identifier, and type
+  attributes;
+- `Verify` rejects missing/wrong payloads, invalid arity and JEFF types,
+  non-uniform widths, bad conversions, gate/PPR counts, wrong constant
+  precision, and incorrect SCF/function region shapes.
+
+Function-call target resolution and SCF region-to-operation signature
+verification require a module-level conversion pass. Those checks are therefore
+guardrails for steps 4 and 5 rather than claims made by this operation-level
+registration layer.
+
 ### Fidelity rules
 
 A supported JEFF message must preserve all schema semantics:

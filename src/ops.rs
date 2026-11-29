@@ -5,8 +5,6 @@ use crate::{
     error::{JeffPlironError, JeffResult},
     types::JeffType,
 };
-use pliron::derive::pliron_op;
-
 pub type JeffValueId = usize;
 pub type JeffFunctionId = u32;
 
@@ -260,42 +258,6 @@ impl JeffOpKind {
         }
     }
 }
-
-#[pliron_op(name = "jeff.qubit_alloc", format, verifier = "succ")]
-pub struct QubitAllocOp;
-
-#[pliron_op(name = "jeff.qubit_free", format, verifier = "succ")]
-pub struct QubitFreeOp;
-
-#[pliron_op(name = "jeff.qubit_measure", format, verifier = "succ")]
-pub struct QubitMeasureOp;
-
-#[pliron_op(name = "jeff.qubit_gate", format, verifier = "succ")]
-pub struct QubitGateOp;
-
-#[pliron_op(name = "jeff.qureg_alloc", format, verifier = "succ")]
-pub struct QuregAllocOp;
-
-#[pliron_op(name = "jeff.qureg_length", format, verifier = "succ")]
-pub struct QuregLengthOp;
-
-#[pliron_op(name = "jeff.scf_switch", format, verifier = "succ")]
-pub struct ScfSwitchOp;
-
-#[pliron_op(name = "jeff.scf_for", format, verifier = "succ")]
-pub struct ScfForOp;
-
-#[pliron_op(name = "jeff.scf_while", format, verifier = "succ")]
-pub struct ScfWhileOp;
-
-#[pliron_op(name = "jeff.func_call", format, verifier = "succ")]
-pub struct FuncCallOp;
-
-#[pliron_op(name = "jeff.func_decl", format, verifier = "succ")]
-pub struct FuncDeclOp;
-
-#[pliron_op(name = "jeff.func_def", format, verifier = "succ")]
-pub struct FuncDefOp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JeffValue {

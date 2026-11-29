@@ -1,15 +1,11 @@
 use pliron::{
     context::Context,
     dialect::{Dialect, DialectName},
-    op::Op,
     r#type::Type,
 };
 
 use crate::{
-    ops::{
-        FuncCallOp, FuncDeclOp, FuncDefOp, QubitAllocOp, QubitFreeOp, QubitGateOp, QubitMeasureOp,
-        QuregAllocOp, QuregLengthOp, ScfForOp, ScfSwitchOp, ScfWhileOp,
-    },
+    pliron_ops::register_all_jeff_ops,
     types::{FloatArrayType, FloatType, IntArrayType, IntType, QubitType, QuregType},
 };
 
@@ -26,18 +22,7 @@ pub fn register_jeff_dialect(ctx: &mut Context) -> &mut Dialect {
     FloatType::register(ctx);
     FloatArrayType::register(ctx);
 
-    QubitAllocOp::register(ctx);
-    QubitFreeOp::register(ctx);
-    QubitMeasureOp::register(ctx);
-    QubitGateOp::register(ctx);
-    QuregAllocOp::register(ctx);
-    QuregLengthOp::register(ctx);
-    ScfSwitchOp::register(ctx);
-    ScfForOp::register(ctx);
-    ScfWhileOp::register(ctx);
-    FuncCallOp::register(ctx);
-    FuncDeclOp::register(ctx);
-    FuncDefOp::register(ctx);
+    let _ = register_all_jeff_ops(ctx);
 
     Dialect::register(ctx, &dialect_name)
 }

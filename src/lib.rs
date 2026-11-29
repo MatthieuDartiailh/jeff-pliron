@@ -19,6 +19,7 @@ mod dialect;
 mod error;
 mod mapping;
 mod ops;
+mod pliron_ops;
 mod serialization;
 mod types;
 
@@ -31,11 +32,32 @@ pub use mapping::{
     RegionMapping, jeff_operation_mapping,
 };
 pub use ops::{
-    FuncCallOp, FuncDeclOp, FuncDefOp, JeffFloatArrayConstant, JeffFloatConstant, JeffFunction,
-    JeffFunctionId, JeffFunctionKind, JeffIntegerArrayConstant, JeffIntegerConstant, JeffModule,
-    JeffOp, JeffOpKind, JeffOpPayload, JeffRegion, JeffValue, JeffValueId, JeffValueTable,
-    QubitAllocOp, QubitFreeOp, QubitGateOp, QubitMeasureOp, QuregAllocOp, QuregLengthOp, ScfForOp,
-    ScfSwitchOp, ScfWhileOp,
+    JeffFloatArrayConstant, JeffFloatConstant, JeffFunction, JeffFunctionId, JeffFunctionKind,
+    JeffIntegerArrayConstant, JeffIntegerConstant, JeffModule, JeffOp, JeffOpKind, JeffOpPayload,
+    JeffRegion, JeffValue, JeffValueId, JeffValueTable,
+};
+pub use pliron_ops::{
+    ATTR_ARRAY_ZERO_PRECISION, ATTR_ARRAY_ZERO_WIDTH, ATTR_CONSTANT, ATTR_CUSTOM_NAME,
+    ATTR_CUSTOM_PARAMS, ATTR_CUSTOM_QUBITS, ATTR_FUNCTION_NAME, ATTR_FUNCTION_TARGET,
+    ATTR_FUNCTION_TYPE, ATTR_GATE_ADJOINT, ATTR_GATE_CONTROL_QUBITS, ATTR_GATE_POWER,
+    ATTR_METADATA, ATTR_PPR_PAULIS, ATTR_SWITCH_BRANCHES, ATTR_SWITCH_DEFAULT, CustomOp,
+    FloatAbsOp, FloatAcosOp, FloatAcoshOp, FloatAddOp, FloatArrayConstOp, FloatArrayCreateOp,
+    FloatArrayGetIndexOp, FloatArrayLengthOp, FloatArraySetIndexOp, FloatArrayZeroOp, FloatAsinOp,
+    FloatAsinhOp, FloatAtan2Op, FloatAtanOp, FloatAtanhOp, FloatCeilOp, FloatConstOp, FloatCosOp,
+    FloatCoshOp, FloatDivOp, FloatEqOp, FloatExpOp, FloatExtOp, FloatFloorOp, FloatIsInfOp,
+    FloatIsNanOp, FloatLogOp, FloatLtOp, FloatLteOp, FloatMaxOp, FloatMinOp, FloatMulOp,
+    FloatPowOp, FloatSelectOp, FloatSinOp, FloatSinhOp, FloatSqrtOp, FloatSubOp, FloatTanOp,
+    FloatTanhOp, FloatToSIntOp, FloatToUIntOp, FloatTruncOp, FuncCallOp, FuncDeclOp, FuncDefOp,
+    GPhaseOp, HOp, IOp, IntAbsOp, IntAddOp, IntArrayConstOp, IntArrayCreateOp, IntArrayGetIndexOp,
+    IntArrayLengthOp, IntArraySetIndexOp, IntArrayZeroOp, IntBitAndOp, IntBitOrOp, IntBitXorOp,
+    IntConstOp, IntDivSOp, IntDivUOp, IntEqOp, IntExtSOp, IntExtUOp, IntLtSOp, IntLtUOp, IntLteSOp,
+    IntLteUOp, IntMaxSOp, IntMaxUOp, IntMinSOp, IntMinUOp, IntMulOp, IntNotOp, IntPowOp, IntRemSOp,
+    IntRemUOp, IntSelectOp, IntShlOp, IntShrOp, IntSubOp, IntToFloatSOp, IntToFloatUOp, IntTruncOp,
+    PprOp, QubitAllocOp, QubitFreeOp, QubitFreeZeroOp, QubitMeasureNdOp, QubitMeasureOp,
+    QubitResetOp, QuregAllocOp, QuregCreateOp, QuregExtractIndexOp, QuregExtractSliceOp,
+    QuregFreeOp, QuregFreeZeroOp, QuregInsertIndexOp, QuregInsertSliceOp, QuregJoinOp,
+    QuregLengthOp, QuregSplitOp, R1Op, RxOp, RyOp, RzOp, SOp, ScfForOp, ScfSwitchOp, ScfWhileOp,
+    SwapOp, TOp, UOp, XOp, YOp, ZOp,
 };
 pub use serialization::{serialize_to_bytes, serialize_to_file};
 pub use types::{
