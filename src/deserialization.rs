@@ -22,36 +22,6 @@ use crate::{
     types::JeffType,
 };
 
-#[deprecated(note = "use deserialize_from_bytes for JEFF binary input")]
-pub fn deserialize_module(module: &JeffModule) -> JeffResult<JeffModule> {
-    module.validate()?;
-    let mut rebuilt = module.clone();
-    for function in &mut rebuilt.functions {
-        if let Some(kind) = function.kind
-            && kind == JeffFunctionKind::Definition
-            && function.regions.len() != 1
-        {
-            return Err(JeffPlironError::InvalidFunctionShape(format!(
-                "definition {} has {} regions",
-                function
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "anonymous".to_string()),
-                function.regions.len()
-            )));
-        }
-    }
-    Ok(rebuilt)
-}
-
-#[deprecated(
-    note = "use deserialize_module for in-memory normalization or deserialize_from_bytes for JEFF binaries"
-)]
-pub fn deserialize_jeff_module(module: &JeffModule) -> JeffResult<JeffModule> {
-    module.validate()?;
-    Ok(module.clone())
-}
-
 /// Read and import a JEFF binary file.
 pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
     let path = path.as_ref();
@@ -1398,81 +1368,4 @@ fn enrich_module_metadata(
     }
 
     Ok(())
-}
-
-pub fn deserialize_value(value: &JeffValue) -> JeffResult<JeffValue> {
-    Ok(value.clone())
-}
-
-pub fn deserialize_op(op: &JeffOp) -> JeffResult<JeffOp> {
-    let rebuilt = op.clone();
-    if rebuilt.input_ids.len() != rebuilt.inputs.len() && !rebuilt.input_ids.is_empty() {
-        return Err(JeffPlironError::InvalidValueMapping(format!(
-            "operation {} input ID count {} does not match input snapshot count {}",
-            rebuilt
-                .name
-                .clone()
-                .unwrap_or_else(|| "anonymous".to_string()),
-            rebuilt.input_ids.len(),
-            rebuilt.inputs.len()
-        )));
-    }
-    if rebuilt.output_ids.len() != rebuilt.outputs.len() && !rebuilt.output_ids.is_empty() {
-        return Err(JeffPlironError::InvalidValueMapping(format!(
-            "operation {} output ID count {} does not match output snapshot count {}",
-            rebuilt
-                .name
-                .clone()
-                .unwrap_or_else(|| "anonymous".to_string()),
-            rebuilt.output_ids.len(),
-            rebuilt.outputs.len()
-        )));
-    }
-    Ok(rebuilt)
-}
-
-pub fn deserialize_type(ty: &JeffType) -> JeffResult<JeffType> {
-    Ok(ty.clone())
-}
-
-pub fn deserialize_function(function: &JeffFunction) -> JeffResult<JeffFunction> {
-    let mut rebuilt = function.clone();
-    if let Some(kind) = rebuilt.kind
-        && kind == JeffFunctionKind::Definition
-        && rebuilt.regions.len() != 1
-    {
-        return Err(JeffPlironError::InvalidFunctionShape(format!(
-            "definition {} has {} regions",
-            rebuilt
-                .name
-                .clone()
-                .unwrap_or_else(|| "anonymous".to_string()),
-            rebuilt.regions.len()
-        )));
-    }
-    for (idx, region) in rebuilt.regions.iter_mut().enumerate() {
-        if region.name.is_none() {
-            region.name = Some(format!("region{idx}"));
-        }
-        for (op_idx, op) in region.ops.iter_mut().enumerate() {
-            if op.name.is_none() {
-                op.name = Some(format!("op{op_idx}"));
-            }
-            let rebuilt_op = deserialize_op(op)?;
-            *op = rebuilt_op;
-        }
-    }
-    Ok(rebuilt)
-}
-
-pub fn deserialize_region(region: &JeffRegion) -> JeffResult<JeffRegion> {
-    let mut rebuilt = region.clone();
-    for (idx, op) in rebuilt.ops.iter_mut().enumerate() {
-        if op.name.is_none() {
-            op.name = Some(format!("op{idx}"));
-        }
-        let rebuilt_op = deserialize_op(op)?;
-        *op = rebuilt_op;
-    }
-    Ok(rebuilt)
 }
