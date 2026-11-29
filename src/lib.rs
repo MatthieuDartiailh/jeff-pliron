@@ -17,6 +17,7 @@ mod attributes;
 mod deserialization;
 mod dialect;
 mod error;
+mod mapping;
 mod ops;
 mod serialization;
 mod types;
@@ -25,6 +26,10 @@ pub use attributes::{GateMetadata, JeffMeta, JeffMetaPayload, JeffMetaValue, Str
 pub use deserialization::{deserialize_from_bytes, deserialize_from_file};
 pub use dialect::{JEFF_DIALECT_NAME, jeff_dialect_name, register_jeff_dialect};
 pub use error::{JeffPlironError, JeffResult};
+pub use mapping::{
+    JEFF_SCHEMA_MAPPINGS, JeffPayloadMapping, JeffSchemaMapping, OperationFamily, OperationMapping,
+    RegionMapping, jeff_operation_mapping,
+};
 pub use ops::{
     FuncCallOp, FuncDeclOp, FuncDefOp, JeffFloatArrayConstant, JeffFloatConstant, JeffFunction,
     JeffFunctionId, JeffFunctionKind, JeffIntegerArrayConstant, JeffIntegerConstant, JeffModule,

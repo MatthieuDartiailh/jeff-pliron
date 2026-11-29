@@ -93,6 +93,29 @@ Every supported JEFF schema element must have one documented Pliron mapping:
 - Module metadata, version, tool, tool version, and entrypoint use defined
   module attributes.
 
+The executable registry in `src/mapping.rs` is the mapping source of truth:
+
+- `jeff_operation_mapping` is exhaustive over `JeffOpKind`; adding a variant
+  without a family, Pliron operation, signature, payload, and region mapping is
+  a compile-time error.
+- `JEFF_SCHEMA_MAPPINGS` defines module, function, region, value, type, and
+  metadata destinations.
+- Canonical operations map one-to-one to the JEFF 0.3.1 wire union and are
+  named `jeff.<wire_variant>`.
+- The helper kinds `IntDiv`, `IntCmp`, and `FloatCmp` are identified as
+  compatibility aliases for `IntDivS`, `IntEq`, and `FloatEq`. They are not
+  additional wire variants and cannot acquire independent Pliron operations.
+- Exact type signatures include parameterized widths/precisions and relations
+  such as uniform integer operands, widening/narrowing conversions, static
+  array lengths, gate control/parameter counts, and linked SCF region
+  signatures. A Pliron verifier for an operation must enforce the registered
+  signature.
+- Gate attributes map separately from ordinary metadata: gate name or PPR,
+  custom gate counts, control count, adjoint, and power are typed operation
+  attributes. Operation metadata remains a distinct ordered list attribute.
+- The registry's `RegionMapping` roles define the exact attachment points:
+  each switch branch, optional default, `for` body, and `while` before/after.
+
 Pliron verification is part of conversion, not an optional follow-up. JEFF
 operation kinds, operand/result types, counts, call signatures, region
 signatures, and payload invariants are checked by dialect verifiers.

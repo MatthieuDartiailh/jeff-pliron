@@ -10,7 +10,7 @@ use pliron::derive::pliron_op;
 pub type JeffValueId = usize;
 pub type JeffFunctionId = u32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JeffOpKind {
     QubitAlloc,
     QubitFree,
@@ -135,7 +135,7 @@ pub enum JeffOpKind {
 }
 
 impl JeffOpKind {
-    pub fn semantic_name(&self) -> &'static str {
+    pub const fn semantic_name(&self) -> &'static str {
         match self {
             Self::QubitAlloc => "jeff.qubit_alloc",
             Self::QubitFree => "jeff.qubit_free",
