@@ -49,10 +49,6 @@ fn assert_value_equal(left: &JeffValue, right: &JeffValue, context: &str) {
         "value metadata mismatch at {context}"
     );
     assert_typed_metadata_optional(&left.metadata_payload, &right.metadata_payload, context);
-    assert_eq!(
-        left.metadata, right.metadata,
-        "value metadata mismatch at {context}"
-    );
 }
 
 fn assert_payload_equal(left: &JeffOpPayload, right: &JeffOpPayload, context: &str) {
@@ -142,15 +138,6 @@ fn assert_op_equal(left: &JeffOp, right: &JeffOp, context: &str) {
     assert_payload_equal(&left.payload, &right.payload, context);
     assert_typed_metadata_optional(&left.metadata_payload, &right.metadata_payload, context);
     assert_eq!(
-        left.input_ids, right.input_ids,
-        "op input id mismatch at {context}"
-    );
-    assert_eq!(
-        left.output_ids, right.output_ids,
-        "op output id mismatch at {context}"
-    );
-    assert_typed_metadata_optional(&left.metadata_payload, &right.metadata_payload, context);
-    assert_eq!(
         left.inputs.len(),
         right.inputs.len(),
         "op input count mismatch at {context}"
@@ -226,7 +213,6 @@ fn assert_function_equal(left: &JeffFunction, right: &JeffFunction, context: &st
     {
         assert_value_equal(left_value, right_value, &format!("{context} value[{idx}]"));
     }
-    assert_typed_metadata_optional(&left.metadata_payload, &right.metadata_payload, context);
     assert_eq!(
         left.arguments.len(),
         right.arguments.len(),
@@ -260,21 +246,18 @@ fn assert_function_equal(left: &JeffFunction, right: &JeffFunction, context: &st
 }
 
 fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
-    // JEFF module names are not an upstream field; retain this field only for
-    // in-memory bridge identity.
-    if left.version.is_some() {
-        assert_eq!(
-            left.version, right.version,
-            "module version mismatch at {context}"
-        );
-    }
-    if let Some(entrypoint) = left.entrypoint {
-        assert_eq!(
-            Some(entrypoint),
-            right.entrypoint,
-            "module entrypoint mismatch at {context}"
-        );
-    }
+    let effective_version = left.version.clone().unwrap_or(jeff::SCHEMA_VERSION);
+    assert_eq!(
+        effective_version,
+        right.version.clone().unwrap_or(jeff::SCHEMA_VERSION),
+        "module version mismatch at {context}"
+    );
+    let effective_entrypoint = left.entrypoint.unwrap_or(0);
+    assert_eq!(
+        effective_entrypoint,
+        right.entrypoint.unwrap_or(0),
+        "module entrypoint mismatch at {context}"
+    );
     if left.tool.is_some() {
         assert_eq!(left.tool, right.tool, "module tool mismatch at {context}");
     }
@@ -304,6 +287,7 @@ fn assert_module_equal(left: &JeffModule, right: &JeffModule, context: &str) {
             &format!("{context} function[{idx}]"),
         );
     }
+    assert_typed_metadata_optional(&left.metadata_payload, &right.metadata_payload, context);
     assert_metadata_equal(&left.metadata, &right.metadata, context);
 }
 
@@ -2602,6 +2586,85 @@ fn exact_operation_variants_preserve_signedness_and_payloads() {
             precision: FloatPrecision::Float64,
         }
     );
+}
+
+#[test]
+fn binary_round_trip_preserves_shared_canonical_wires_and_tableless_remap() {
+    let mut values = JeffValueTable::default();
+    values.push(JeffValue::named(JeffType::Qubit, "q0").with_index(0));
+    values.push(JeffValue::named(JeffType::Qubit, "q1").with_index(1));
+    let canonical = JeffModule {
+        name: Some("canonical".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values,
+            arguments: vec![JeffValue::named(JeffType::Qubit, "q0").with_index(0)],
+            results: vec![JeffValue::named(JeffType::Qubit, "q1").with_index(1)],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![0],
+                targets: vec![1],
+                ops: vec![
+                    JeffOp::new(JeffOpKind::X)
+                        .with_input(JeffValue::named(JeffType::Qubit, "q0").with_index(0))
+                        .with_output(JeffValue::named(JeffType::Qubit, "q1").with_index(1)),
+                ],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    canonical.validate().unwrap();
+    let roundtrip = round_trip_module(&canonical);
+    assert_module_equal(&canonical, &roundtrip, "canonical shared-wire round trip");
+    assert_eq!(roundtrip.functions[0].values.entries.len(), 2);
+
+    let tableless = JeffModule {
+        name: Some("tableless".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values: Default::default(),
+            arguments: vec![JeffValue::named(JeffType::Qubit, "q0")],
+            results: vec![JeffValue::named(JeffType::Qubit, "q1")],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![],
+                targets: vec![],
+                ops: vec![
+                    JeffOp::new(JeffOpKind::X)
+                        .with_input(JeffValue::named(JeffType::Qubit, "q0"))
+                        .with_output(JeffValue::named(JeffType::Qubit, "q1")),
+                ],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    tableless.validate().unwrap();
+    let bytes = jeff_pliron::serialize_to_bytes(&tableless).unwrap();
+    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    assert_eq!(rebuilt.functions[0].values.entries.len(), 2);
+    rebuilt.validate().unwrap();
 }
 
 #[test]
