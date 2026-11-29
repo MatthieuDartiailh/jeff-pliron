@@ -79,9 +79,22 @@ context, preserve original IDs/metadata/string-table structure in typed
 attributes, add structural `jeff.yield` terminators for JEFF region targets,
 and run Pliron verification before returning the `ModuleOp`.
 
-The old model-based `deserialize_from_*` functions remain temporarily available
-to support the existing binary codec while Pliron-to-JEFF export is implemented
-in the next step. They are not aliases for the Pliron importer.
+The old model-based `deserialize_from_*` and `serialize_to_*` functions remain
+temporarily available to support the existing binary codec. They are not
+aliases for the Pliron importer/exporter and must not be used as evidence of
+JEFF ↔ Pliron conversion.
+
+The reverse half is available through:
+
+```rust,ignore
+let bytes = jeff_pliron::serialize_pliron_to_bytes(&ctx, &module)?;
+jeff_pliron::serialize_pliron_to_file(&ctx, &module, "converted.jeff")?;
+# Ok::<(), jeff_pliron::JeffPlironError>(())
+```
+
+`serialize_pliron_to_*` verifies the Pliron module, rejects unsupported
+operations and inconsistent value/call mappings, emits a raw JEFF 0.3.x
+message, and validates that output with upstream `jeff` before returning it.
 
 ### Context and dialect ownership
 
@@ -257,8 +270,8 @@ evidence for either direction.
 - `src/types.rs` - JEFF Pliron types and helper schema types
 - `src/ops.rs` - JEFF operation definitions and semantic-model helpers
 - `src/attributes.rs` - metadata and typed payload helpers
-- `src/serialization.rs` - Pliron-to-JEFF conversion entry point and wire
-  serialization helpers
+- `src/export_pliron.rs` - verified Pliron-to-JEFF conversion
+- `src/serialization.rs` - legacy semantic-model wire serialization helpers
 - `src/deserialization.rs` - raw JEFF validation and legacy semantic-model
   codec entry point
 - `src/import_pliron.rs` - validated JEFF-to-Pliron IR construction

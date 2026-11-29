@@ -35,6 +35,7 @@ pub const ATTR_GATE_CONTROL_QUBITS: &str = "jeff_gate_control_qubits";
 pub const ATTR_GATE_ADJOINT: &str = "jeff_gate_adjoint";
 pub const ATTR_GATE_POWER: &str = "jeff_gate_power";
 pub const ATTR_CUSTOM_NAME: &str = "jeff_gate_custom_name";
+pub const ATTR_CUSTOM_NAME_INDEX: &str = "jeff_gate_custom_name_index";
 pub const ATTR_CUSTOM_QUBITS: &str = "jeff_gate_num_qubits";
 pub const ATTR_CUSTOM_PARAMS: &str = "jeff_gate_num_params";
 pub const ATTR_PPR_PAULIS: &str = "jeff_gate_paulis";
@@ -46,6 +47,7 @@ pub const ATTR_SWITCH_BRANCHES: &str = "jeff_scf_switch_branches";
 pub const ATTR_SWITCH_DEFAULT: &str = "jeff_scf_switch_has_default";
 pub const ATTR_FUNCTION_TYPE: &str = "jeff_function_type";
 pub const ATTR_FUNCTION_NAME: &str = "jeff_function_name";
+pub const ATTR_FUNCTION_NAME_INDEX: &str = "jeff_function_name_index";
 pub const ATTR_FUNCTION_ID: &str = "jeff_function_id";
 pub const ATTR_INPUT_IDS: &str = "jeff_input_ids";
 pub const ATTR_OUTPUT_IDS: &str = "jeff_output_ids";
@@ -128,6 +130,7 @@ const PAYLOAD_ATTRIBUTE_KEYS: &[&str] = &[
     ATTR_GATE_ADJOINT,
     ATTR_GATE_POWER,
     ATTR_CUSTOM_NAME,
+    ATTR_CUSTOM_NAME_INDEX,
     ATTR_CUSTOM_QUBITS,
     ATTR_CUSTOM_PARAMS,
     ATTR_PPR_PAULIS,
@@ -371,6 +374,9 @@ macro_rules! define_function_op {
                     );
                 }
                 require_attr::<StringAttr>(&op, ATTR_FUNCTION_NAME)?;
+                if get_attr(&op, ATTR_FUNCTION_NAME_INDEX).is_some() {
+                    integer_attr_value(&op, ctx, ATTR_FUNCTION_NAME_INDEX, 16)?;
+                }
                 integer_attr_value(&op, ctx, ATTR_FUNCTION_ID, 16)?;
                 if $regions == 0 {
                     require_attr::<VecAttr>(&op, ATTR_DECL_INPUT_METADATA)?;
@@ -781,6 +787,7 @@ fn payload_attr_allowed(payload: JeffPayloadMapping, key: &str) -> bool {
                 | ATTR_GATE_ADJOINT
                 | ATTR_GATE_POWER
                 | ATTR_CUSTOM_NAME
+                | ATTR_CUSTOM_NAME_INDEX
                 | ATTR_CUSTOM_QUBITS
                 | ATTR_CUSTOM_PARAMS
         ),
@@ -933,6 +940,9 @@ fn verify_payload(
                         .is_empty()
                     {
                         return verify_err!(op.loc(), "JEFF custom gate name is empty");
+                    }
+                    if get_attr(op, ATTR_CUSTOM_NAME_INDEX).is_some() {
+                        integer_attr_value(op, ctx, ATTR_CUSTOM_NAME_INDEX, 16)?;
                     }
                     integer_attr_value(op, ctx, ATTR_CUSTOM_QUBITS, 8)?;
                     integer_attr_value(op, ctx, ATTR_CUSTOM_PARAMS, 8)?;
@@ -1625,6 +1635,12 @@ mod tests {
             ATTR_CUSTOM_NAME,
             StringAttr::new("custom".to_string()),
         );
+        set_attr(
+            &custom,
+            &ctx,
+            ATTR_CUSTOM_NAME_INDEX,
+            uint_attr(&ctx, 16, 0),
+        );
         set_attr(&custom, &ctx, ATTR_CUSTOM_QUBITS, uint_attr(&ctx, 8, 1));
         set_attr(&custom, &ctx, ATTR_CUSTOM_PARAMS, uint_attr(&ctx, 8, 1));
         assert!(custom.verify(&ctx).is_ok());
@@ -1734,6 +1750,12 @@ mod tests {
             &ctx,
             ATTR_FUNCTION_NAME,
             StringAttr::new("main".to_string()),
+        );
+        set_attr(
+            &function,
+            &ctx,
+            ATTR_FUNCTION_NAME_INDEX,
+            uint_attr(&ctx, 16, 0),
         );
         set_attr(&function, &ctx, ATTR_FUNCTION_ID, uint_attr(&ctx, 16, 0));
         set_attr(&function, &ctx, ATTR_METADATA, VecAttr::new(vec![]));

@@ -35,11 +35,11 @@ use crate::{
     },
     pliron_ops::{
         ATTR_ARRAY_ZERO_PRECISION, ATTR_ARRAY_ZERO_WIDTH, ATTR_CONSTANT, ATTR_CUSTOM_NAME,
-        ATTR_CUSTOM_PARAMS, ATTR_CUSTOM_QUBITS, ATTR_DECL_INPUT_METADATA,
-        ATTR_DECL_OUTPUT_METADATA, ATTR_FUNCTION_ID, ATTR_FUNCTION_NAME, ATTR_FUNCTION_TARGET,
-        ATTR_FUNCTION_TYPE, ATTR_GATE_ADJOINT, ATTR_GATE_CONTROL_QUBITS, ATTR_GATE_POWER,
-        ATTR_INPUT_IDS, ATTR_METADATA, ATTR_MODULE_ENTRYPOINT, ATTR_MODULE_STRINGS,
-        ATTR_MODULE_TOOL, ATTR_MODULE_TOOL_VERSION, ATTR_MODULE_VERSION_MAJOR,
+        ATTR_CUSTOM_NAME_INDEX, ATTR_CUSTOM_PARAMS, ATTR_CUSTOM_QUBITS, ATTR_DECL_INPUT_METADATA,
+        ATTR_DECL_OUTPUT_METADATA, ATTR_FUNCTION_ID, ATTR_FUNCTION_NAME, ATTR_FUNCTION_NAME_INDEX,
+        ATTR_FUNCTION_TARGET, ATTR_FUNCTION_TYPE, ATTR_GATE_ADJOINT, ATTR_GATE_CONTROL_QUBITS,
+        ATTR_GATE_POWER, ATTR_INPUT_IDS, ATTR_METADATA, ATTR_MODULE_ENTRYPOINT,
+        ATTR_MODULE_STRINGS, ATTR_MODULE_TOOL, ATTR_MODULE_TOOL_VERSION, ATTR_MODULE_VERSION_MAJOR,
         ATTR_MODULE_VERSION_MINOR, ATTR_MODULE_VERSION_PATCH, ATTR_OUTPUT_IDS, ATTR_PPR_PAULIS,
         ATTR_REGION_SOURCE_IDS, ATTR_REGION_TARGET_IDS, ATTR_SWITCH_BRANCHES, ATTR_SWITCH_DEFAULT,
         ATTR_VALUE_METADATA, ATTR_VALUE_TYPES, FuncDeclOp, FuncDefOp, YieldOp, new_operation,
@@ -539,6 +539,13 @@ fn build_function(
         ctx,
         ATTR_FUNCTION_NAME,
         StringAttr::new(name.to_string()),
+    );
+    set_integer(
+        operation,
+        ctx,
+        ATTR_FUNCTION_NAME_INDEX,
+        16,
+        u64::from(raw_function.get_name()),
     );
     set_attr(
         operation,
@@ -1082,6 +1089,13 @@ fn attach_raw_gate_attributes(
                 ctx,
                 ATTR_CUSTOM_NAME,
                 StringAttr::new(name.to_string()),
+            );
+            set_integer(
+                operation,
+                ctx,
+                ATTR_CUSTOM_NAME_INDEX,
+                16,
+                u64::from(custom.get_name()),
             );
             set_integer(
                 operation,

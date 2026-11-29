@@ -56,6 +56,8 @@ pub enum JeffPlironError {
     UnsupportedJeffForPliron(String),
     #[error("failed to construct Pliron IR from JEFF at {context}: {reason}")]
     PlironConversionFailed { context: String, reason: String },
+    #[error("unsupported Pliron IR for JEFF conversion: {0}")]
+    UnsupportedPlironForJeff(String),
     #[error("constructed Pliron IR failed verification: {0}")]
     PlironVerificationFailed(String),
     #[error("malformed JEFF at {context}: {reason}")]
