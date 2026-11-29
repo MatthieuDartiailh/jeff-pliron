@@ -1,3 +1,18 @@
+//! Bidirectional JEFF 0.3.x and Pliron IR conversion.
+//!
+//! The conversion contract is defined in the repository README. The primary
+//! entry points must convert between JEFF binaries and verified
+//! [`pliron::builtin::ops::ModuleOp`] values in a caller-owned
+//! [`pliron::context::Context`].
+//!
+//! A JEFF wire model can remain an internal implementation aid, but conversion
+//! must not discard schema semantics, infer value identity by name or
+//! position, skip unsupported IR, or return partially converted/verified
+//! modules. Unsupported input is always an error.
+//!
+//! The types currently re-exported below include the existing scaffold model;
+//! it is not itself the completed Pliron conversion boundary.
+
 mod attributes;
 mod deserialization;
 mod dialect;

@@ -1,81 +1,203 @@
 # jeff-pliron
 
-A Rust semantic bridge between the JEFF binary exchange format and the Pliron IR model.
+A bidirectional converter between the JEFF 0.3.x binary exchange format and
+verified [Pliron](https://github.com/vaivaswatha/pliron) IR.
 
-This repository defines a JEFF-oriented semantic model for Pliron:
-explicit typed values, operation families, metadata, and string tables that
-mirror the JEFF schema without forcing a source-language AST onto the
-representation.
+## Status
 
-## Purpose
+The repository currently contains a Pliron registration scaffold and a JEFF
+binary codec over a separate `JeffModule` semantic model. Those are
+implementation inputs, not the completed converter. The contract below defines
+the goal for the public API; implementation work must replace the codec-only
+boundary with actual Pliron IR conversion rather than make the scaffold pass
+another model-level round-trip test.
 
-The crate is meant to provide the first translation layer between:
+The supported JEFF protocol line is 0.3.x, pinned to `jeff-v0.3.1`.
 
-- the JEFF exchange format and its structured `Module`/`Function`/`Region`/`Op`/`Value` graph
-- the Pliron IR ecosystem and its dialect registration model
+## Conversion contract
 
-The public model stays close to the JEFF schema and its terminology,
-which makes it useful as a semantic bridge and round-trip layer for JEFF-aware
-Rust code.
+### Public boundaries
 
-## Core design
+The primary API will be:
 
-- JEFF type semantics are modeled explicitly: qubit, qureg, int, intArray, float, and floatArray
-- JEFF operation families are represented in a semantic op model with typed
-values and metadata
-- string tables and metadata entries are preserved as explicit structures
-- serialization and deserialization helpers keep the semantic graph faithful to
-  the upstream JEFF representation
-- the API exposes explicit boundaries between JEFF-native data and Pliron-side
-  bridge structures
+```rust,ignore
+use pliron::{builtin::ops::ModuleOp, context::Context};
 
-## Current scope
+pub fn deserialize_from_bytes(
+    ctx: &mut Context,
+    bytes: &[u8],
+) -> jeff_pliron::JeffResult<ModuleOp>;
 
-This repository is intentionally focused on the semantic bridge layer:
+pub fn deserialize_from_file(
+    ctx: &mut Context,
+    path: impl AsRef<std::path::Path>,
+) -> jeff_pliron::JeffResult<ModuleOp>;
 
-- parse JEFF modules and functions into structured Rust types
-- preserve the JEFF graph shape and value/signature semantics
-- round-trip modules and example programs through the bridge
-- expose stable entry points for serializing and deserializing the semantic model
-- validate behavioral stability with round-trip-oriented tests
+pub fn serialize_to_bytes(
+    ctx: &Context,
+    module: &ModuleOp,
+) -> jeff_pliron::JeffResult<Vec<u8>>;
+
+pub fn serialize_to_file(
+    ctx: &Context,
+    module: &ModuleOp,
+    path: impl AsRef<std::path::Path>,
+) -> jeff_pliron::JeffResult<()>;
+```
+
+These functions are the boundary between JEFF and Pliron:
+
+- `deserialize_*` parses JEFF, constructs Pliron IR in the supplied `Context`,
+  and returns a fully verified `builtin.module`.
+- `serialize_*` accepts a Pliron `builtin.module`, verifies its JEFF
+  representability, and emits a JEFF 0.3.x binary message.
+- File functions differ from byte functions only in file I/O. File I/O errors
+  are reported distinctly from parse, conversion, and verification errors.
+- No intermediate `JeffModule` is required or exposed at the primary
+  conversion boundary. If an internal wire model remains useful, it is an
+  implementation detail and cannot discard information before the Pliron
+  conversion.
+
+The current signatures may temporarily expose the scaffold semantic model while
+the converter is implemented. They are not evidence that the JEFF-to-Pliron
+contract has been met.
+
+### Context and dialect ownership
+
+The caller owns the Pliron `Context`.
+
+- Import registers the JEFF dialect and builtin dependencies needed to
+  construct the returned module, either explicitly or through a documented
+  context initializer.
+- Export does not mutate the caller's module or `Context`.
+- Every operation, type, and attribute in the returned module belongs to the
+  supplied `Context`.
+- A successful import returns no partially constructed module.
+- A failed export leaves the Pliron IR unchanged.
+
+### Semantic mapping
+
+Every supported JEFF schema element must have one documented Pliron mapping:
+
+- JEFF types become registered `jeff.*` Pliron types with verified parameters.
+- Function declarations and definitions become concrete registered Pliron
+  operations with a symbol, signature, body, and verified shape.
+- A JEFF function value table is represented by Pliron SSA values. Import keeps
+  a function-local JEFF-ID map; export assigns a deterministic ID map from
+  actual SSA values.
+- Region sources and targets map to Pliron region/block arguments and results.
+  Nested regions remain nested and do not invent independent value tables.
+- Operation inputs and outputs reference the mapped SSA values.
+- Operation families, gate payloads, constants, SCF regions, and function calls
+  use concrete registered Pliron operations and typed attributes.
+- Module metadata, version, tool, tool version, and entrypoint use defined
+  module attributes.
+
+Pliron verification is part of conversion, not an optional follow-up. JEFF
+operation kinds, operand/result types, counts, call signatures, region
+signatures, and payload invariants are checked by dialect verifiers.
+
+The JEFF dialect cannot use `succ` verifiers for schema-bearing operations.
+Placeholder operations are permitted only before the corresponding mapping is
+implemented and must return an explicit unsupported error at the public
+conversion boundary.
+
+### Fidelity rules
+
+A supported JEFF message must preserve all schema semantics:
+
+- module function order, entrypoint, version, tool, and tool version;
+- function kind, name, signature, body presence, and symbol target;
+- ordered value tables and every input/output/region/value ID;
+- SSA sharing, repeated uses, operation order, and nested region boundaries;
+- exact operation union and payload;
+- integer width, signedness, float precision, and constant bit patterns,
+  including all NaN payload bits;
+- static and dynamic array widths and lengths;
+- gate name, controls, adjoint, power, custom-gate counts, and PPR operators;
+- all metadata names, values, payload types/bytes, ordering, and duplicate
+  entries;
+- the module string table, including ordering, duplicates, unused entries, and
+  original indices where the JEFF schema uses IDs.
+
+Names that exist in a helper model but not in the JEFF schema are not a
+wire-preservation requirement. They may be used as local Pliron diagnostics,
+but must never supply function-call targets or value identity during export.
+
+Opaque JEFF metadata is preserved as data. It is not stringified, guessed, or
+decoded merely because it resembles a private bridge encoding. Unsupported
+payloads are either retained byte-for-byte or rejected explicitly.
+
+The converter does not claim byte-for-byte identity for Cap'n Proto container
+layout when two layouts encode the same validated JEFF graph. Semantic/raw
+schema equality is required; deterministic output is required for repeated
+export of the same verified Pliron module.
+
+### Validation and errors
+
+Import validation covers the raw schema before upstream reader conversion:
+
+- all Cap'n Proto unions and discriminants;
+- string, function, call, value, array, and region references;
+- static type and array domains;
+- function declaration/definition shape;
+- operation payload and signature compatibility;
+- nested SCF regions;
+- metadata pointers and opaque payload traversal;
+- reader traversal limits, truncation, and trailing/additional messages.
+
+Export validation happens before any bytes are emitted. It rejects:
+
+- an invalid or unverified Pliron module;
+- unsupported operations, types, regions, or attributes;
+- missing JEFF attributes or ambiguous function targets;
+- mismatched operation/function/region signatures;
+- unrepresentable lengths or indices;
+- nondeterministic or incomplete SSA mappings.
+
+Conversion must never silently:
+
+- skip nodes, attributes, metadata, branches, or values;
+- coerce unsupported data into strings;
+- infer sparse value tables by position or name;
+- choose defaults for ambiguous targets or missing payloads;
+- return valid-looking IR after a failed or partial conversion.
+
+Errors distinguish at least:
+
+- JEFF deserialization/malformed input;
+- unsupported JEFF input;
+- unsupported Pliron IR;
+- Pliron verification failure;
+- JEFF representability failure;
+- file read/write failure.
+
+### Definition of complete
+
+The converter is complete only when both independent directions work:
+
+1. A real JEFF fixture imports into verified Pliron IR, exports successfully,
+   and its exported raw schema is equivalent to the input. Upstream `jeff`
+   must also read the output.
+2. A generated, verified Pliron module exports to JEFF and imports back into
+   Pliron with equivalent dialect structure, SSA sharing, symbols, regions,
+   types, attributes, and operation payloads.
+
+A `serialize -> deserialize` test over the same helper model is not sufficient
+evidence for either direction.
 
 ## Repository layout
 
-- `src/dialect.rs` — dialect registration and naming
-- `src/types.rs` — JEFF semantic type model
-- `src/ops.rs` — JEFF op families and value model
-- `src/attributes.rs` — metadata and string table helpers
-- `src/serialization.rs` — semantic-to-JEFF binary serialization
-- `src/deserialization.rs` — JEFF-to-semantic binary deserialization
-- `src/error.rs` — crate error types
+- `src/dialect.rs` - Pliron dialect registration and naming
+- `src/types.rs` - JEFF Pliron types and helper schema types
+- `src/ops.rs` - JEFF operation definitions and semantic-model helpers
+- `src/attributes.rs` - metadata and typed payload helpers
+- `src/serialization.rs` - Pliron-to-JEFF conversion entry point and wire
+  serialization helpers
+- `src/deserialization.rs` - JEFF wire validation and JEFF-to-Pliron conversion
+  entry point
+- `src/error.rs` - conversion and I/O error types
+- `tests/` - import/export, raw-fidelity, malformed-input, and Pliron
+  integration tests
 
-## Scope boundaries
-
-This crate is not a general-purpose frontend or a full pass-integration layer yet.
-Its goal is to provide a faithful JEFF semantic model for Pliron and a stable
-bridge for Rust-side work built around that schema.
-
-The supported JEFF protocol line is `0.3.x`, pinned to `jeff-v0.3.1`.
-
-## Binary API
-
-```rust
-use jeff_pliron::{deserialize_from_file, serialize_to_bytes};
-
-let module = deserialize_from_file("program.jeff")?;
-module.validate()?;
-let bytes = serialize_to_bytes(&module)?;
-
-// `bytes` is a JEFF 0.3.x Cap'n Proto message and can be read with the
-// `jeff-format` reader or passed back through `deserialize_from_bytes`.
-# Ok::<(), jeff_pliron::JeffPlironError>(())
-```
-
-Use `serialize_to_bytes`/`serialize_to_file` for JEFF binary output and
-`deserialize_from_bytes`/`deserialize_from_file` for JEFF binary input. File
-I/O errors are reported as `ReadFileFailed` or `WriteFileFailed`; malformed
-JEFF content is reported separately as `MalformedJeff`.
-
-The bridge preserves JEFF function-scoped value IDs, region boundaries,
-operation payloads, function kinds, string tables, and typed metadata. It does
-not lower JEFF operations into another source or target dialect.
+This crate is not a source-language frontend or a generic textual IR converter.

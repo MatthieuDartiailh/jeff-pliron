@@ -2,7 +2,7 @@
 name = "jeff-pliron"
 version = "0.1.0"
 edition = "2024"
-description = "Pliron dialect bridge for the JEFF binary semantic model"
+description = "Bidirectional JEFF 0.3.x and Pliron IR conversion"
 license = "BSD-3-Clause"
 
 [dependencies]
