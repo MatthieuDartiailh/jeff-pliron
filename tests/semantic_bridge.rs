@@ -1,9 +1,10 @@
 use jeff::reader::ReadJeff;
 use jeff::types::{FloatPrecision as JeffFloatPrecision, Type as JeffTypeFromCrate};
 use jeff_pliron::{
-    FloatPrecision, GateMetadata, JeffFloatConstant, JeffFunction, JeffFunctionKind,
-    JeffIntegerConstant, JeffMeta, JeffMetaPayload, JeffMetaValue, JeffModule, JeffOp, JeffOpKind,
-    JeffOpPayload, JeffPlironError, JeffRegion, JeffType, JeffValue, JeffValueTable, StringTable,
+    FloatPrecision, GateMetadata, JeffFloatArrayConstant, JeffFloatConstant, JeffFunction,
+    JeffFunctionKind, JeffIntegerArrayConstant, JeffIntegerConstant, JeffMeta, JeffMetaPayload,
+    JeffMetaValue, JeffModule, JeffOp, JeffOpKind, JeffOpPayload, JeffPlironError, JeffRegion,
+    JeffType, JeffValue, JeffValueTable, StringTable,
 };
 use std::fs;
 
@@ -1760,6 +1761,376 @@ fn module_validation_rejects_complete_snapshot_conflicts() {
     assert!(matches!(
         op_module.validate(),
         Err(jeff_pliron::JeffPlironError::ValueSnapshotMismatch { .. })
+    ));
+}
+
+fn exact_payload_for_kind(kind: JeffOpKind) -> (JeffOp, Vec<JeffValue>, Vec<JeffValue>) {
+    let mut op = JeffOp::new(kind);
+    let (inputs, outputs) = match kind {
+        JeffOpKind::IntConst => {
+            op.payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const32(7));
+            (vec![], vec![JeffValue::new(JeffType::Int { bits: 32 })])
+        }
+        JeffOpKind::IntArrayConst => {
+            op.payload =
+                JeffOpPayload::IntegerArrayConstant(JeffIntegerArrayConstant::Const32(vec![7]));
+            (
+                vec![],
+                vec![JeffValue::new(JeffType::IntArray {
+                    bits: 32,
+                    length: Some(1),
+                })],
+            )
+        }
+        JeffOpKind::IntArrayZero => {
+            op.payload = JeffOpPayload::IntegerArrayZero { bits: 32 };
+            (
+                vec![],
+                vec![JeffValue::new(JeffType::IntArray {
+                    bits: 32,
+                    length: None,
+                })],
+            )
+        }
+        JeffOpKind::FloatConst => {
+            op.payload = JeffOpPayload::FloatConstant(JeffFloatConstant::Const32(0x3f800000));
+            (
+                vec![],
+                vec![JeffValue::new(JeffType::Float {
+                    precision: FloatPrecision::Float32,
+                })],
+            )
+        }
+        JeffOpKind::FloatArrayConst => {
+            op.payload = JeffOpPayload::FloatArrayConstant(JeffFloatArrayConstant::Const32(vec![
+                0x3f800000,
+            ]));
+            (
+                vec![],
+                vec![JeffValue::new(JeffType::FloatArray {
+                    precision: FloatPrecision::Float32,
+                    length: Some(1),
+                })],
+            )
+        }
+        JeffOpKind::FloatArrayZero => {
+            op.payload = JeffOpPayload::FloatArrayZero {
+                precision: FloatPrecision::Float32,
+            };
+            (
+                vec![],
+                vec![JeffValue::new(JeffType::FloatArray {
+                    precision: FloatPrecision::Float32,
+                    length: None,
+                })],
+            )
+        }
+        JeffOpKind::FuncCall => {
+            op.payload = JeffOpPayload::FunctionCall { function_id: 0 };
+            (vec![], vec![])
+        }
+        JeffOpKind::ScfSwitch => {
+            op.payload = JeffOpPayload::Switch {
+                branches: vec![],
+                default_branch: None,
+            };
+            (vec![], vec![])
+        }
+        JeffOpKind::ScfFor => {
+            op.payload = JeffOpPayload::For {
+                region: JeffRegion::default(),
+            };
+            (vec![], vec![])
+        }
+        JeffOpKind::ScfWhile => {
+            op.payload = JeffOpPayload::While {
+                before: JeffRegion::default(),
+                after: JeffRegion::default(),
+            };
+            (vec![], vec![])
+        }
+        JeffOpKind::Custom => {
+            op.payload = JeffOpPayload::Gate(GateMetadata {
+                gate_name: Some("custom".to_string()),
+                adjoint: false,
+                power: Some(1),
+                control_count: 0,
+                custom: vec![],
+                metadata: vec![],
+                pauli_string: None,
+            });
+            (vec![], vec![])
+        }
+        JeffOpKind::Ppr => {
+            op.payload = JeffOpPayload::Gate(GateMetadata {
+                gate_name: None,
+                adjoint: false,
+                power: Some(1),
+                control_count: 0,
+                custom: vec![],
+                metadata: vec![],
+                pauli_string: Some("Z".to_string()),
+            });
+            (vec![], vec![])
+        }
+        _ => (vec![], vec![]),
+    };
+    op.inputs = inputs.clone();
+    op.outputs = outputs.clone();
+    (op, inputs, outputs)
+}
+
+#[test]
+fn exact_operation_kind_payload_table_accepts_all_variants() {
+    let kinds = vec![
+        JeffOpKind::QubitAlloc,
+        JeffOpKind::QubitFree,
+        JeffOpKind::QubitFreeZero,
+        JeffOpKind::QubitMeasure,
+        JeffOpKind::QubitMeasureNd,
+        JeffOpKind::QubitReset,
+        JeffOpKind::GPhase,
+        JeffOpKind::I,
+        JeffOpKind::X,
+        JeffOpKind::Y,
+        JeffOpKind::Z,
+        JeffOpKind::S,
+        JeffOpKind::T,
+        JeffOpKind::R1,
+        JeffOpKind::Rx,
+        JeffOpKind::Ry,
+        JeffOpKind::Rz,
+        JeffOpKind::H,
+        JeffOpKind::U,
+        JeffOpKind::Swap,
+        JeffOpKind::Ppr,
+        JeffOpKind::Custom,
+        JeffOpKind::QuregAlloc,
+        JeffOpKind::QuregFree,
+        JeffOpKind::QuregFreeZero,
+        JeffOpKind::QuregExtractIndex,
+        JeffOpKind::QuregInsertIndex,
+        JeffOpKind::QuregExtractSlice,
+        JeffOpKind::QuregInsertSlice,
+        JeffOpKind::QuregLength,
+        JeffOpKind::QuregSplit,
+        JeffOpKind::QuregJoin,
+        JeffOpKind::QuregCreate,
+        JeffOpKind::IntConst,
+        JeffOpKind::IntAdd,
+        JeffOpKind::IntSub,
+        JeffOpKind::IntMul,
+        JeffOpKind::IntDiv,
+        JeffOpKind::IntCmp,
+        JeffOpKind::IntBitAnd,
+        JeffOpKind::IntBitOr,
+        JeffOpKind::IntBitXor,
+        JeffOpKind::IntSelect,
+        JeffOpKind::FloatConst,
+        JeffOpKind::FloatAdd,
+        JeffOpKind::FloatMul,
+        JeffOpKind::FloatCmp,
+        JeffOpKind::FloatEq,
+        JeffOpKind::FloatLt,
+        JeffOpKind::FloatLte,
+        JeffOpKind::FuncCall,
+        JeffOpKind::ScfSwitch,
+        JeffOpKind::ScfFor,
+        JeffOpKind::ScfWhile,
+        JeffOpKind::IntDivS,
+        JeffOpKind::IntDivU,
+        JeffOpKind::IntPow,
+        JeffOpKind::IntNot,
+        JeffOpKind::IntMinS,
+        JeffOpKind::IntMinU,
+        JeffOpKind::IntMaxS,
+        JeffOpKind::IntMaxU,
+        JeffOpKind::IntEq,
+        JeffOpKind::IntLtS,
+        JeffOpKind::IntLteS,
+        JeffOpKind::IntLtU,
+        JeffOpKind::IntLteU,
+        JeffOpKind::IntAbs,
+        JeffOpKind::IntRemS,
+        JeffOpKind::IntRemU,
+        JeffOpKind::IntShl,
+        JeffOpKind::IntShr,
+        JeffOpKind::IntExtS,
+        JeffOpKind::IntExtU,
+        JeffOpKind::IntTrunc,
+        JeffOpKind::IntToFloatS,
+        JeffOpKind::IntToFloatU,
+        JeffOpKind::IntArrayConst,
+        JeffOpKind::IntArrayZero,
+        JeffOpKind::IntArrayGetIndex,
+        JeffOpKind::IntArraySetIndex,
+        JeffOpKind::IntArrayLength,
+        JeffOpKind::IntArrayCreate,
+        JeffOpKind::FloatSub,
+        JeffOpKind::FloatDiv,
+        JeffOpKind::FloatPow,
+        JeffOpKind::FloatSqrt,
+        JeffOpKind::FloatAbs,
+        JeffOpKind::FloatCeil,
+        JeffOpKind::FloatFloor,
+        JeffOpKind::FloatIsNan,
+        JeffOpKind::FloatIsInf,
+        JeffOpKind::FloatExp,
+        JeffOpKind::FloatLog,
+        JeffOpKind::FloatSin,
+        JeffOpKind::FloatCos,
+        JeffOpKind::FloatTan,
+        JeffOpKind::FloatAsin,
+        JeffOpKind::FloatAcos,
+        JeffOpKind::FloatAtan,
+        JeffOpKind::FloatAtan2,
+        JeffOpKind::FloatSinh,
+        JeffOpKind::FloatCosh,
+        JeffOpKind::FloatTanh,
+        JeffOpKind::FloatAsinh,
+        JeffOpKind::FloatAcosh,
+        JeffOpKind::FloatAtanh,
+        JeffOpKind::FloatMax,
+        JeffOpKind::FloatMin,
+        JeffOpKind::FloatSelect,
+        JeffOpKind::FloatExt,
+        JeffOpKind::FloatTrunc,
+        JeffOpKind::FloatToSInt,
+        JeffOpKind::FloatToUInt,
+        JeffOpKind::FloatArrayConst,
+        JeffOpKind::FloatArrayZero,
+        JeffOpKind::FloatArrayGetIndex,
+        JeffOpKind::FloatArraySetIndex,
+        JeffOpKind::FloatArrayLength,
+        JeffOpKind::FloatArrayCreate,
+    ];
+
+    for kind in kinds.iter().copied() {
+        let (mut op, inputs, outputs) = exact_payload_for_kind(kind);
+        op.inputs = inputs;
+        op.outputs = outputs
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| value.with_index(index))
+            .collect();
+        let mut values = JeffValueTable::default();
+        for (index, value) in op.outputs.iter().enumerate() {
+            values.push(value.clone().with_index(index));
+        }
+        let module = JeffModule {
+            name: Some("exact_payload".to_string()),
+            strings: StringTable::new(),
+            functions: vec![JeffFunction {
+                name: Some("main".to_string()),
+                kind: Some(JeffFunctionKind::Definition),
+                values,
+                arguments: vec![],
+                results: vec![],
+                regions: vec![JeffRegion {
+                    name: Some("entry".to_string()),
+                    sources: vec![],
+                    targets: vec![],
+                    ops: vec![op],
+                    metadata: vec![],
+                    metadata_payload: vec![],
+                }],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+            version: Some(semver::Version::new(0, 3, 1)),
+            entrypoint: Some(0),
+            tool: None,
+            tool_version: None,
+        };
+        assert!(
+            module.validate().is_ok(),
+            "exact payload should be accepted for {}",
+            module.functions[0].regions[0].ops[0].kind.semantic_name()
+        );
+    }
+
+    for kind in kinds
+        .into_iter()
+        .filter(|kind| *kind != JeffOpKind::IntConst)
+    {
+        let mut op = JeffOp::new(kind);
+        op.payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const32(7));
+        op.outputs = vec![JeffValue::new(JeffType::Int { bits: 32 }).with_index(0)];
+        let mut values = JeffValueTable::default();
+        values.push(JeffValue::new(JeffType::Int { bits: 32 }).with_index(0));
+        let mismatch_module = JeffModule {
+            name: Some("wrong_payload_table".to_string()),
+            strings: StringTable::new(),
+            functions: vec![JeffFunction {
+                name: Some("main".to_string()),
+                kind: Some(JeffFunctionKind::Definition),
+                values,
+                arguments: vec![],
+                results: vec![],
+                regions: vec![JeffRegion {
+                    name: Some("entry".to_string()),
+                    sources: vec![],
+                    targets: vec![],
+                    ops: vec![op],
+                    metadata: vec![],
+                    metadata_payload: vec![],
+                }],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+            version: Some(semver::Version::new(0, 3, 1)),
+            entrypoint: Some(0),
+            tool: None,
+            tool_version: None,
+        };
+        assert!(
+            matches!(
+                mismatch_module.validate(),
+                Err(JeffPlironError::InvalidOpPayload { .. })
+            ),
+            "unrelated payload should be rejected for {}",
+            mismatch_module.functions[0].regions[0].ops[0]
+                .kind
+                .semantic_name()
+        );
+    }
+
+    let mut mismatched = JeffOp::new(JeffOpKind::IntAdd);
+    mismatched.payload = JeffOpPayload::IntegerConstant(JeffIntegerConstant::Const32(7));
+    let mismatch_module = JeffModule {
+        name: Some("wrong_payload".to_string()),
+        strings: StringTable::new(),
+        functions: vec![JeffFunction {
+            name: Some("main".to_string()),
+            kind: Some(JeffFunctionKind::Definition),
+            values: Default::default(),
+            arguments: vec![],
+            results: vec![],
+            regions: vec![JeffRegion {
+                name: Some("entry".to_string()),
+                sources: vec![],
+                targets: vec![],
+                ops: vec![mismatched],
+                metadata: vec![],
+                metadata_payload: vec![],
+            }],
+            metadata: vec![],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+    assert!(matches!(
+        mismatch_module.validate(),
+        Err(JeffPlironError::InvalidOpPayload { .. })
     ));
 }
 

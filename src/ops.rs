@@ -1074,8 +1074,170 @@ fn region_value_count(region: &JeffRegion, mut count: usize) -> usize {
     count
 }
 
-fn validate_op_payload(op: &JeffOp, _function_name: &str) -> JeffResult<()> {
+fn validate_constant_payload(op: &JeffOp) -> JeffResult<()> {
     let kind = op.kind.semantic_name();
+    match &op.payload {
+        JeffOpPayload::IntegerConstant(constant) => {
+            let bits = match constant {
+                JeffIntegerConstant::Const1(_) => 1,
+                JeffIntegerConstant::Const8(_) => 8,
+                JeffIntegerConstant::Const16(_) => 16,
+                JeffIntegerConstant::Const32(_) => 32,
+                JeffIntegerConstant::Const64(_) => 64,
+            };
+            if op.outputs.len() != 1
+                || !matches!(op.outputs.first(), Some(JeffValue { ty: JeffType::Int { bits: output_bits }, .. }) if *output_bits == bits)
+            {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: format!("integer constant width {bits} does not match result type"),
+                });
+            }
+        }
+        JeffOpPayload::IntegerArrayConstant(constant) => {
+            let (bits, len) = match constant {
+                JeffIntegerArrayConstant::Const1(values) => (1, values.len()),
+                JeffIntegerArrayConstant::Const8(values) => (8, values.len()),
+                JeffIntegerArrayConstant::Const16(values) => (16, values.len()),
+                JeffIntegerArrayConstant::Const32(values) => (32, values.len()),
+                JeffIntegerArrayConstant::Const64(values) => (64, values.len()),
+            };
+            if op.outputs.len() != 1 {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "integer-array constant requires exactly one result".to_string(),
+                });
+            }
+            match op.outputs.first() {
+                Some(JeffValue {
+                    ty:
+                        JeffType::IntArray {
+                            bits: output_bits,
+                            length,
+                        },
+                    ..
+                }) if *output_bits == bits
+                    && length.is_none_or(|expected| expected as usize == len) => {}
+                _ => {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: format!(
+                            "integer-array constant width {bits} and length {len} do not match result type"
+                        ),
+                    });
+                }
+            }
+        }
+        JeffOpPayload::IntegerArrayZero { bits } => {
+            if !crate::types::is_valid_int_width(*bits) {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "integer-array zero uses an invalid bit width".to_string(),
+                });
+            }
+            if op.outputs.len() != 1
+                || !matches!(
+                    op.outputs.first(),
+                    Some(JeffValue {
+                        ty: JeffType::IntArray { bits: output_bits, .. },
+                        ..
+                    }) if *output_bits == *bits
+                )
+            {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: format!("integer-array zero width {bits} does not match result type"),
+                });
+            }
+        }
+        JeffOpPayload::FloatConstant(constant) => {
+            let precision = match constant {
+                JeffFloatConstant::Const32(_) => crate::types::FloatPrecision::Float32,
+                JeffFloatConstant::Const64(_) => crate::types::FloatPrecision::Float64,
+            };
+            if op.outputs.len() != 1
+                || !matches!(
+                    op.outputs.first(),
+                    Some(JeffValue {
+                        ty: JeffType::Float { precision: output_precision },
+                        ..
+                    }) if *output_precision == precision
+                )
+            {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: format!(
+                        "float constant precision {} does not match result type",
+                        precision
+                    ),
+                });
+            }
+        }
+        JeffOpPayload::FloatArrayConstant(constant) => {
+            let (precision, len) = match constant {
+                JeffFloatArrayConstant::Const32(values) => {
+                    (crate::types::FloatPrecision::Float32, values.len())
+                }
+                JeffFloatArrayConstant::Const64(values) => {
+                    (crate::types::FloatPrecision::Float64, values.len())
+                }
+            };
+            if op.outputs.len() != 1 {
+                return Err(JeffPlironError::InvalidOpPayload {
+                    kind: kind.to_string(),
+                    reason: "float-array constant requires exactly one result".to_string(),
+                });
+            }
+            match op.outputs.first() {
+                Some(JeffValue {
+                    ty:
+                        JeffType::FloatArray {
+                            precision: output_precision,
+                            length,
+                        },
+                    ..
+                }) if *output_precision == precision
+                    && length.is_none_or(|expected| expected as usize == len) => {}
+                _ => {
+                    return Err(JeffPlironError::InvalidOpPayload {
+                        kind: kind.to_string(),
+                        reason: format!(
+                            "float-array constant precision {} and length {len} do not match result type",
+                            precision
+                        ),
+                    });
+                }
+            }
+        }
+        JeffOpPayload::FloatArrayZero { precision }
+            if op.outputs.len() == 1
+                && matches!(
+                    op.outputs.first(),
+                    Some(JeffValue {
+                        ty: JeffType::FloatArray {
+                            precision: output_precision,
+                            ..
+                        },
+                        ..
+                    }) if *output_precision == *precision
+                ) => {}
+        JeffOpPayload::FloatArrayZero { precision } => {
+            return Err(JeffPlironError::InvalidOpPayload {
+                kind: kind.to_string(),
+                reason: format!(
+                    "float-array zero precision {} does not match result type",
+                    precision
+                ),
+            });
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_op_payload(op: &JeffOp, function_count: usize) -> JeffResult<()> {
+    let kind = op.kind.semantic_name();
+    validate_constant_payload(op)?;
     if matches!(
         op.kind,
         JeffOpKind::GPhase
@@ -1175,6 +1337,12 @@ fn validate_op_payload(op: &JeffOp, _function_name: &str) -> JeffResult<()> {
                     "JEFF function call target".to_string(),
                     format!("{function_id} cannot be represented by u16"),
                 ));
+            }
+            if function_id as usize >= function_count {
+                return Err(JeffPlironError::InvalidFunctionId {
+                    function_id,
+                    function_count,
+                });
             }
         }
         JeffOpKind::ScfSwitch => {
@@ -1432,7 +1600,7 @@ fn validate_jeff_region(
                 "input or output port count exceeds u32".to_string(),
             ));
         }
-        validate_op_payload(op, function_name)?;
+        validate_op_payload(op, function_count)?;
         validate_op_snapshot(op, function, function_name, false)?;
         validate_op_snapshot(op, function, function_name, true)?;
 
