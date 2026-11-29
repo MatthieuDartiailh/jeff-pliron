@@ -59,7 +59,7 @@ struct ImportData<'raw, 'model> {
 /// The caller owns `ctx`. Function symbols, SSA values, nested regions, payload
 /// attributes, metadata, and JEFF value IDs are constructed in that context;
 /// wire-only helper models are not returned.
-pub fn deserialize_to_pliron_bytes(ctx: &mut Context, bytes: &[u8]) -> JeffResult<ModuleOp> {
+pub fn deserialize_from_bytes(ctx: &mut Context, bytes: &[u8]) -> JeffResult<ModuleOp> {
     let mut slice = bytes;
     let message = capnp::serialize::read_message_from_flat_slice(&mut slice, ReaderOptions::new())
         .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
@@ -73,7 +73,7 @@ pub fn deserialize_to_pliron_bytes(ctx: &mut Context, bytes: &[u8]) -> JeffResul
         .get_root::<jeff::jeff_capnp::module::Reader<'_>>()
         .map_err(|error| JeffPlironError::DeserializationFailed(error.to_string()))?;
     validate_supported_version(raw)?;
-    let semantic = crate::deserialization::deserialize_from_bytes(bytes)?;
+    let semantic = crate::deserialization::deserialize_model_from_bytes(bytes)?;
 
     validate_conversion_model(&semantic)?;
     build_pliron_module(ctx, &semantic, raw)
@@ -81,19 +81,16 @@ pub fn deserialize_to_pliron_bytes(ctx: &mut Context, bytes: &[u8]) -> JeffResul
 
 /// Read a JEFF 0.3.x file and construct a verified Pliron module.
 ///
-/// This performs the same conversion as [`deserialize_to_pliron_bytes`] after
+/// This performs the same conversion as [`deserialize_from_bytes`] after
 /// reporting file read failures distinctly from JEFF or Pliron conversion
 /// errors.
-pub fn deserialize_to_pliron_file(
-    ctx: &mut Context,
-    path: impl AsRef<Path>,
-) -> JeffResult<ModuleOp> {
+pub fn deserialize_from_file(ctx: &mut Context, path: impl AsRef<Path>) -> JeffResult<ModuleOp> {
     let path = path.as_ref();
     let bytes = fs::read(path).map_err(|error| JeffPlironError::ReadFileFailed {
         path: path.to_path_buf(),
         reason: error.to_string(),
     })?;
-    deserialize_to_pliron_bytes(ctx, &bytes)
+    deserialize_from_bytes(ctx, &bytes)
 }
 
 fn conversion_error(context: impl Into<String>, reason: impl Into<String>) -> JeffPlironError {

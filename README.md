@@ -5,12 +5,11 @@ verified [Pliron](https://github.com/vaivaswatha/pliron) IR.
 
 ## Status
 
-The repository currently contains a Pliron registration scaffold and a JEFF
-binary codec over a separate `JeffModule` semantic model. Those are
-implementation inputs, not the completed converter. The contract below defines
-the goal for the public API; implementation work must replace the codec-only
-boundary with actual Pliron IR conversion rather than make the scaffold pass
-another model-level round-trip test.
+The crate implements the bidirectional converter. The primary public API
+accepts and returns verified Pliron `ModuleOp` values and uses a caller-owned
+`Context`. A separate explicitly named model codec remains available for the
+development scaffold and low-level tests; it is not the Pliron conversion
+boundary.
 
 The supported JEFF protocol line is 0.3.x, pinned to `jeff-v0.3.1`.
 
@@ -18,7 +17,7 @@ The supported JEFF protocol line is 0.3.x, pinned to `jeff-v0.3.1`.
 
 ### Public boundaries
 
-The primary API will be:
+The primary API is:
 
 ```rust,ignore
 use pliron::{builtin::ops::ModuleOp, context::Context};
@@ -58,43 +57,38 @@ These functions are the boundary between JEFF and Pliron:
   implementation detail and cannot discard information before the Pliron
   conversion.
 
-The current signatures may temporarily expose the scaffold semantic model while
-the converter is implemented. They are not evidence that the JEFF-to-Pliron
-contract has been met.
-
-The JEFF-to-Pliron half is now available through the explicit transitional
-entry points:
-
 ```rust,ignore
 use pliron::context::Context;
 
 let mut ctx = Context::new();
-let module = jeff_pliron::deserialize_to_pliron_file(&mut ctx, "program.jeff")?;
+let module = jeff_pliron::deserialize_from_file(&mut ctx, "program.jeff")?;
+let bytes = jeff_pliron::serialize_to_bytes(&ctx, &module)?;
 # Ok::<(), jeff_pliron::JeffPlironError>(())
 ```
 
-`deserialize_to_pliron_bytes` and `deserialize_to_pliron_file` parse and
+`deserialize_from_bytes` and `deserialize_from_file` parse and
 validate raw JEFF, construct concrete JEFF dialect operations in the supplied
 context, preserve original IDs/metadata/string-table structure in typed
 attributes, add structural `jeff.yield` terminators for JEFF region targets,
 and run Pliron verification before returning the `ModuleOp`.
 
-The old model-based `deserialize_from_*` and `serialize_to_*` functions remain
-temporarily available to support the existing binary codec. They are not
-aliases for the Pliron importer/exporter and must not be used as evidence of
-JEFF ↔ Pliron conversion.
-
-The reverse half is available through:
+The reverse direction uses:
 
 ```rust,ignore
-let bytes = jeff_pliron::serialize_pliron_to_bytes(&ctx, &module)?;
-jeff_pliron::serialize_pliron_to_file(&ctx, &module, "converted.jeff")?;
+let bytes = jeff_pliron::serialize_to_bytes(&ctx, &module)?;
+jeff_pliron::serialize_to_file(&ctx, &module, "converted.jeff")?;
 # Ok::<(), jeff_pliron::JeffPlironError>(())
 ```
 
-`serialize_pliron_to_*` verifies the Pliron module, rejects unsupported
+`serialize_to_*` verifies the Pliron module, rejects unsupported
 operations and inconsistent value/call mappings, emits a raw JEFF 0.3.x
 message, and validates that output with upstream `jeff` before returning it.
+
+The scaffold APIs are explicitly separate:
+`serialize_model_to_bytes`/`serialize_model_to_file` and
+`deserialize_model_from_bytes`/`deserialize_model_from_file` exchange the
+intermediate `JeffModule`. They are not aliases for the Pliron converter and
+are intentionally excluded from converter-fidelity claims.
 
 ### Context and dialect ownership
 
@@ -173,10 +167,9 @@ The current dialect implements this operation surface:
   non-uniform widths, bad conversions, gate/PPR counts, wrong constant
   precision, and incorrect SCF/function region shapes.
 
-Function-call target resolution and SCF region-to-operation signature
-verification require a module-level conversion pass. Those checks are therefore
-guardrails for steps 4 and 5 rather than claims made by this operation-level
-registration layer.
+Function-call target and SCF region signatures are also checked by the
+module-level export plan; operation-local verifiers cover the remaining
+payload and operand/result invariants.
 
 ### Fidelity rules
 
@@ -301,5 +294,19 @@ evidence for either direction.
 - `src/error.rs` - conversion and I/O error types
 - `tests/` - import/export, raw-fidelity, malformed-input, and Pliron
   integration tests
+
+## CI merge gates
+
+CI uses the checked-in `rust-toolchain.toml` and `Cargo.lock`. The required
+evidence is:
+
+- `cargo fmt --all -- --check`;
+- `cargo clippy --locked --all-targets --all-features -- -D warnings`;
+- `cargo test --locked --all-features --all-targets`, including the pinned
+  fixture, exact raw-schema snapshots, every canonical operation, all SCF
+  variants, malformed-input mutations, and every fixture truncation;
+- `cargo test --locked --doc`;
+- a clean worktree and a PR review/required-check state with no unresolved
+  correctness blockers.
 
 This crate is not a source-language frontend or a generic textual IR converter.

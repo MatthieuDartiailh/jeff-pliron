@@ -11,8 +11,12 @@ use crate::{
     types::JeffType,
 };
 
-/// Serialize a JEFF semantic module to a JEFF 0.3.x binary buffer.
-pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
+/// Serialize the transitional helper model to a JEFF 0.3.x binary buffer.
+///
+/// Use [`crate::serialize_to_bytes`] for the primary Pliron-to-JEFF
+/// conversion.
+#[doc(hidden)]
+pub fn serialize_model_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
     module.validate()?;
     let mut strings = collect_strings(module);
     validate_final_string_table(&strings)?;
@@ -72,10 +76,14 @@ pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Serialize a JEFF semantic module and write the JEFF binary to `path`.
-pub fn serialize_to_file(module: &JeffModule, path: impl AsRef<Path>) -> JeffResult<()> {
+/// Serialize the transitional helper model and write JEFF binary to `path`.
+///
+/// Use [`crate::serialize_to_file`] for the primary Pliron-to-JEFF
+/// conversion.
+#[doc(hidden)]
+pub fn serialize_model_to_file(module: &JeffModule, path: impl AsRef<Path>) -> JeffResult<()> {
     let path = path.as_ref();
-    let bytes = serialize_to_bytes(module)?;
+    let bytes = serialize_model_to_bytes(module)?;
     fs::write(path, bytes).map_err(|error| crate::error::JeffPlironError::WriteFileFailed {
         path: path.to_path_buf(),
         reason: error.to_string(),
@@ -1387,8 +1395,8 @@ mod tests {
             tool_version: None,
         };
 
-        let bytes = serialize_to_bytes(&module).unwrap();
-        let lowered = crate::deserialization::deserialize_from_bytes(&bytes).unwrap();
+        let bytes = serialize_model_to_bytes(&module).unwrap();
+        let lowered = crate::deserialization::deserialize_model_from_bytes(&bytes).unwrap();
         assert_eq!(lowered.name, None);
         assert_eq!(lowered.functions[0].name.as_deref(), Some("func0"));
         assert_eq!(lowered.functions[0].regions[0].name, None);

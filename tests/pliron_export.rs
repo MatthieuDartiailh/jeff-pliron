@@ -5,8 +5,8 @@ use jeff_pliron::{
     FuncDefOp, GateMetadata, IntConstOp, IntType, JeffFloatArrayConstant, JeffFloatConstant,
     JeffFunction, JeffFunctionKind, JeffIntegerArrayConstant, JeffIntegerConstant, JeffModule,
     JeffOp, JeffOpKind, JeffOpPayload, JeffPlironError, JeffRegion, JeffType, JeffValue,
-    JeffValueTable, StringTable, YieldOp, deserialize_to_pliron_bytes, serialize_pliron_to_bytes,
-    serialize_pliron_to_file,
+    JeffValueTable, StringTable, YieldOp, deserialize_from_bytes, serialize_to_bytes,
+    serialize_to_file,
 };
 use pliron::{
     attribute::Attribute,
@@ -36,17 +36,17 @@ fn pinned_fixture_exports_from_verified_pliron_ir() {
     );
     let bytes = std::fs::read(fixture).expect("fixture bytes");
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("fixture import");
-    let exported = serialize_pliron_to_bytes(&ctx, &module).expect("Pliron export");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("fixture import");
+    let exported = serialize_to_bytes(&ctx, &module).expect("Pliron export");
     jeff::Jeff::read(exported.as_slice()).expect("upstream JEFF reader");
     assert_raw_jeff_equal(&bytes, &exported);
 
-    let again = serialize_pliron_to_bytes(&ctx, &module).expect("deterministic export");
+    let again = serialize_to_bytes(&ctx, &module).expect("deterministic export");
     assert_eq!(exported, again);
 
     let mut roundtrip_ctx = Context::new();
     let roundtrip =
-        deserialize_to_pliron_bytes(&mut roundtrip_ctx, &exported).expect("export re-import");
+        deserialize_from_bytes(&mut roundtrip_ctx, &exported).expect("export re-import");
     assert_eq!(
         module.get_operation().deref(&ctx).disp(&ctx).to_string(),
         roundtrip
@@ -126,7 +126,8 @@ fn raw_module_snapshot(bytes: &[u8]) -> RawModule {
         .iter()
         .map(|value| value.expect("string").to_str().expect("UTF-8").to_string())
         .collect();
-    let mut semantic = jeff_pliron::deserialize_from_bytes(bytes).expect("semantic raw oracle");
+    let mut semantic =
+        jeff_pliron::deserialize_model_from_bytes(bytes).expect("semantic raw oracle");
     sort_semantic_operations(&mut semantic);
     RawModule {
         version: (
@@ -647,8 +648,8 @@ fn importer_preserves_exact_raw_opaque_metadata_after_export() {
     capnp::serialize::write_message(&mut bytes, &message).expect("raw JEFF");
 
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("import raw JEFF");
-    let exported = serialize_pliron_to_bytes(&ctx, &module).expect("export raw JEFF");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("import raw JEFF");
+    let exported = serialize_to_bytes(&ctx, &module).expect("export raw JEFF");
     jeff::Jeff::read(exported.as_slice()).expect("upstream reader");
 
     let mut slice = exported.as_slice();
@@ -795,10 +796,10 @@ fn directly_authored_pliron_ir_exports_to_jeff() {
         .verify(&ctx)
         .expect("generated Pliron module verifies");
 
-    let bytes = serialize_pliron_to_bytes(&ctx, &module).expect("export generated IR");
+    let bytes = serialize_to_bytes(&ctx, &module).expect("export generated IR");
     let jeff = jeff::Jeff::read(bytes.as_slice()).expect("upstream reads generated JEFF");
     assert_eq!(jeff.module().functions().count(), 1);
-    let roundtrip = jeff_pliron::deserialize_from_bytes(&bytes).expect("semantic re-import");
+    let roundtrip = jeff_pliron::deserialize_model_from_bytes(&bytes).expect("semantic re-import");
     assert_eq!(roundtrip.functions[0].name.as_deref(), Some("generated"));
 }
 
@@ -906,7 +907,7 @@ fn exporter_rejects_two_pliron_values_with_the_same_explicit_jeff_id() {
         .verify(&ctx)
         .expect("individual operation verifiers accept the collision");
     assert!(matches!(
-        serialize_pliron_to_bytes(&ctx, &module),
+        serialize_to_bytes(&ctx, &module),
         Err(JeffPlironError::PlironConversionFailed { .. })
     ));
 }
@@ -929,7 +930,7 @@ fn exporter_rejects_unsupported_module_operation() {
         &ctx,
     );
     assert!(matches!(
-        serialize_pliron_to_bytes(&ctx, &module),
+        serialize_to_bytes(&ctx, &module),
         Err(JeffPlironError::UnsupportedPlironForJeff(_))
     ));
 }
@@ -942,10 +943,10 @@ fn pliron_file_export_matches_byte_export() {
     );
     let bytes = std::fs::read(fixture).expect("fixture bytes");
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("fixture import");
-    let expected = serialize_pliron_to_bytes(&ctx, &module).expect("byte export");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("fixture import");
+    let expected = serialize_to_bytes(&ctx, &module).expect("byte export");
     let path = std::env::temp_dir().join(format!("jeff_pliron_export_{}.jeff", std::process::id()));
-    serialize_pliron_to_file(&ctx, &module, &path).expect("file export");
+    serialize_to_file(&ctx, &module, &path).expect("file export");
     let actual = std::fs::read(&path).expect("read exported file");
     std::fs::remove_file(path).expect("remove exported file");
     assert_eq!(actual, expected);
@@ -1304,12 +1305,12 @@ fn every_non_scf_wire_operation_survives_pliron_conversion() {
             entrypoint: Some(0),
             ..JeffModule::default()
         };
-        let original = jeff_pliron::serialize_to_bytes(&module)
+        let original = jeff_pliron::serialize_model_to_bytes(&module)
             .unwrap_or_else(|error| panic!("{kind:?} failed semantic serialization: {error}"));
         let mut ctx = Context::new();
-        let pliron = deserialize_to_pliron_bytes(&mut ctx, &original)
+        let pliron = deserialize_from_bytes(&mut ctx, &original)
             .unwrap_or_else(|error| panic!("{kind:?} failed Pliron import: {error}"));
-        let exported = serialize_pliron_to_bytes(&ctx, &pliron)
+        let exported = serialize_to_bytes(&ctx, &pliron)
             .unwrap_or_else(|error| panic!("{kind:?} failed Pliron export: {error}"));
         assert_raw_jeff_equal(&original, &exported);
     }
@@ -1393,9 +1394,9 @@ fn every_scf_variant_preserves_nested_raw_regions() {
         entrypoint: Some(0),
         ..JeffModule::default()
     };
-    let original = jeff_pliron::serialize_to_bytes(&module).expect("serialize SCF module");
+    let original = jeff_pliron::serialize_model_to_bytes(&module).expect("serialize SCF module");
     let mut ctx = Context::new();
-    let pliron = deserialize_to_pliron_bytes(&mut ctx, &original).expect("import SCF module");
-    let exported = serialize_pliron_to_bytes(&ctx, &pliron).expect("export SCF module");
+    let pliron = deserialize_from_bytes(&mut ctx, &original).expect("import SCF module");
+    let exported = serialize_to_bytes(&ctx, &pliron).expect("export SCF module");
     assert_raw_jeff_equal(&original, &exported);
 }

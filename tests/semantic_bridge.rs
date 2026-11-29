@@ -301,8 +301,8 @@ fn assert_string_table_equal(left: &StringTable, right: &StringTable, context: &
 }
 
 fn round_trip_module(module: &JeffModule) -> JeffModule {
-    let bytes = jeff_pliron::serialize_to_bytes(module).expect("module should serialize");
-    jeff_pliron::deserialize_from_bytes(&bytes).expect("module should deserialize")
+    let bytes = jeff_pliron::serialize_model_to_bytes(module).expect("module should serialize");
+    jeff_pliron::deserialize_model_from_bytes(&bytes).expect("module should deserialize")
 }
 
 fn collect_canonical_values(ops: &[JeffOp]) -> JeffValueTable {
@@ -1117,8 +1117,8 @@ fn value_serialization_keeps_semantics() {
         tool: None,
         tool_version: None,
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(rebuilt.functions[0].values.entries[0].index, Some(0));
     assert_eq!(rebuilt.functions[0].values.entries[0].ty, value.ty);
 }
@@ -1155,7 +1155,7 @@ fn final_string_table_rejects_synthetic_entries_crossing_u16_limit() {
     };
 
     assert!(matches!(
-        jeff_pliron::serialize_to_bytes(&module),
+        jeff_pliron::serialize_model_to_bytes(&module),
         Err(JeffPlironError::InvalidRepresentability(_, _))
     ));
 }
@@ -1208,8 +1208,8 @@ fn module_serialization_is_stable() {
         tool_version: None,
     };
 
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let lowered = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let lowered = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(lowered.name, None);
     assert_eq!(lowered.functions.len(), 1);
     assert_eq!(lowered.functions[0].regions.len(), 1);
@@ -1322,8 +1322,8 @@ fn phase2_unnamed_function_round_trips() {
         tool_version: None,
     };
 
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(rebuilt.functions[0].name.as_deref(), Some("func0"));
 }
 
@@ -1357,8 +1357,8 @@ fn phase2_typed_metadata_round_trips_exactly() {
         tool: None,
         tool_version: None,
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(rebuilt.metadata_payload, module.metadata_payload);
 }
 
@@ -1381,8 +1381,8 @@ fn phase2_merged_metadata_prefers_typed_payload() {
         tool: None,
         tool_version: None,
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(rebuilt.metadata_payload.len(), 1);
     assert_eq!(rebuilt.metadata_payload[0].value, JeffMetaValue::Bool(true));
 }
@@ -1419,8 +1419,8 @@ fn metadata_round_trip_preserves_duplicate_entries_and_order() {
         tool_version: None,
     };
 
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
 
     assert_eq!(rebuilt.metadata.len(), 4);
     assert_eq!(rebuilt.metadata_payload.len(), 4);
@@ -1534,8 +1534,8 @@ fn nested_control_flow_and_custom_gate_round_trip() {
         tool_version: Some("1".to_string()),
     };
 
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_module_equal(&module, &rebuilt, "nested_control_flow_and_custom_gate");
 }
 
@@ -1566,8 +1566,8 @@ fn phase2_value_metadata_round_trips() {
         tool: None,
         tool_version: None,
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(
         rebuilt.functions[0].arguments[0].metadata_payload,
         module.functions[0].arguments[0].metadata_payload
@@ -1591,7 +1591,7 @@ fn phase2_unsupported_metadata_is_rejected() {
         tool_version: None,
     };
     assert!(matches!(
-        jeff_pliron::serialize_to_bytes(&module),
+        jeff_pliron::serialize_model_to_bytes(&module),
         Err(jeff_pliron::JeffPlironError::InvalidMetadataPayload { .. })
     ));
 }
@@ -1647,13 +1647,13 @@ fn binary_serializer_emits_upstream_readable_jeff() {
         tool_version: Some("0.1.0".to_string()),
     };
 
-    let bytes = jeff_pliron::serialize_to_bytes(&module).expect("module should serialize");
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).expect("module should serialize");
     let upstream = jeff::Jeff::read(bytes.as_slice()).expect("JEFF bytes should parse");
     assert_eq!(upstream.module().function_count(), 1);
     assert_eq!(upstream.module().entrypoint_id(), 0);
 
     let rebuilt =
-        jeff_pliron::deserialize_from_bytes(&bytes).expect("JEFF bytes should deserialize");
+        jeff_pliron::deserialize_model_from_bytes(&bytes).expect("JEFF bytes should deserialize");
     rebuilt
         .validate()
         .expect("serialized binary should have valid graph references");
@@ -1681,7 +1681,7 @@ fn binary_file_serializer_writes_jeff_binary() {
 
     let path =
         std::env::temp_dir().join(format!("jeff_pliron_file_test_{}.jeff", std::process::id()));
-    jeff_pliron::serialize_to_file(&module, &path).expect("JEFF file should serialize");
+    jeff_pliron::serialize_model_to_file(&module, &path).expect("JEFF file should serialize");
     let bytes = fs::read(&path).expect("JEFF file should be readable");
     let _ = fs::remove_file(&path);
 
@@ -2446,7 +2446,7 @@ fn malformed_custom_gate_name_returns_error_without_panic() {
 
     let mut bytes = Vec::new();
     capnp::serialize::write_message(&mut bytes, &message).unwrap();
-    let result = std::panic::catch_unwind(|| jeff_pliron::deserialize_from_bytes(&bytes));
+    let result = std::panic::catch_unwind(|| jeff_pliron::deserialize_model_from_bytes(&bytes));
     assert!(
         result.is_ok(),
         "deserializer panicked on malformed custom gate"
@@ -2480,14 +2480,14 @@ fn malformed_entrypoint_returns_context_error() {
         tool_version: None,
     };
     assert!(matches!(
-        jeff_pliron::serialize_to_bytes(&module),
+        jeff_pliron::serialize_model_to_bytes(&module),
         Err(JeffPlironError::InvalidFunctionId { .. })
     ));
     module.entrypoint = Some(0);
-    let mut bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
+    let mut bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
     bytes[12] ^= 0xff;
     assert!(matches!(
-        jeff_pliron::deserialize_from_bytes(&bytes),
+        jeff_pliron::deserialize_model_from_bytes(&bytes),
         Err(JeffPlironError::MalformedJeff { .. } | JeffPlironError::DeserializationFailed(_))
     ));
 }
@@ -2498,7 +2498,7 @@ fn file_io_errors_are_distinct() {
         std::env::temp_dir().join(format!("jeff_pliron_missing_{}.jeff", std::process::id()));
     let _ = fs::remove_file(&missing);
     assert!(matches!(
-        jeff_pliron::deserialize_from_file(&missing),
+        jeff_pliron::deserialize_model_from_file(&missing),
         Err(JeffPlironError::ReadFileFailed { path, .. }) if path == missing
     ));
 
@@ -2515,14 +2515,14 @@ fn file_io_errors_are_distinct() {
     };
     let directory = std::env::temp_dir();
     assert!(matches!(
-        jeff_pliron::serialize_to_file(&module, &directory),
+        jeff_pliron::serialize_model_to_file(&module, &directory),
         Err(JeffPlironError::WriteFileFailed { path, .. }) if path == directory
     ));
 }
 
 #[test]
 fn malformed_binary_input_returns_deserialization_error() {
-    let result = jeff_pliron::deserialize_from_bytes(&[0, 1, 2, 3]);
+    let result = jeff_pliron::deserialize_model_from_bytes(&[0, 1, 2, 3]);
     assert!(matches!(
         result,
         Err(jeff_pliron::JeffPlironError::DeserializationFailed(_))
@@ -2661,8 +2661,8 @@ fn binary_round_trip_preserves_shared_canonical_wires_and_tableless_remap() {
         tool_version: None,
     };
     tableless.validate().unwrap();
-    let bytes = jeff_pliron::serialize_to_bytes(&tableless).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&tableless).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(rebuilt.functions[0].values.entries.len(), 2);
     rebuilt.validate().unwrap();
 }
@@ -2802,8 +2802,8 @@ fn phase3_identity_helpers_preserve_shared_ids_and_names() {
         tool_version: None,
     };
     module.validate().unwrap();
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt_module = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt_module = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     assert_eq!(
         rebuilt_module.functions[0].regions[0].ops[0].input_ids,
         vec![0]
@@ -2869,8 +2869,8 @@ fn op_metadata_round_trip() {
         tool_version: None,
     };
 
-    let bytes = jeff_pliron::serialize_to_bytes(&module).unwrap();
-    let rebuilt = jeff_pliron::deserialize_from_bytes(&bytes).unwrap();
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).unwrap();
+    let rebuilt = jeff_pliron::deserialize_model_from_bytes(&bytes).unwrap();
     let rebuilt_op = &rebuilt.functions[0].regions[0].ops[0];
     assert_eq!(rebuilt_op.metadata.len(), 1);
     assert_eq!(rebuilt_op.metadata[0].name, "gate.name");

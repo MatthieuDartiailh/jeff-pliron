@@ -40,7 +40,7 @@ use crate::{
 };
 
 /// Serialize a verified JEFF-dialect Pliron module as JEFF 0.3.x bytes.
-pub fn serialize_pliron_to_bytes(ctx: &Context, module: &ModuleOp) -> JeffResult<Vec<u8>> {
+pub fn serialize_to_bytes(ctx: &Context, module: &ModuleOp) -> JeffResult<Vec<u8>> {
     verify_operation(module.get_operation(), ctx)
         .map_err(|error| JeffPlironError::PlironVerificationFailed(error.to_string()))?;
     let plan = ExportPlan::new(ctx, module)?;
@@ -52,7 +52,7 @@ pub fn serialize_pliron_to_bytes(ctx: &Context, module: &ModuleOp) -> JeffResult
         .map_err(|error| JeffPlironError::SerializationFailed(error.to_string()))?;
     jeff::Jeff::read(bytes.as_slice())
         .map_err(|error| JeffPlironError::SerializationFailed(error.to_string()))?;
-    crate::deserialization::deserialize_from_bytes(&bytes).map_err(|error| {
+    crate::deserialization::deserialize_model_from_bytes(&bytes).map_err(|error| {
         JeffPlironError::SerializationFailed(format!(
             "exported JEFF failed raw-schema validation: {error}"
         ))
@@ -61,12 +61,12 @@ pub fn serialize_pliron_to_bytes(ctx: &Context, module: &ModuleOp) -> JeffResult
 }
 
 /// Serialize a verified JEFF-dialect Pliron module to a JEFF binary file.
-pub fn serialize_pliron_to_file(
+pub fn serialize_to_file(
     ctx: &Context,
     module: &ModuleOp,
     path: impl AsRef<Path>,
 ) -> JeffResult<()> {
-    let bytes = serialize_pliron_to_bytes(ctx, module)?;
+    let bytes = serialize_to_bytes(ctx, module)?;
     let path = path.as_ref();
     fs::write(path, bytes).map_err(|error| JeffPlironError::WriteFileFailed {
         path: path.to_path_buf(),

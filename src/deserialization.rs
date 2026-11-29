@@ -22,18 +22,26 @@ use crate::{
     types::JeffType,
 };
 
-/// Read and import a JEFF binary file.
-pub fn deserialize_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
+/// Read a JEFF binary file into the transitional helper model.
+///
+/// Use [`crate::deserialize_from_file`] for the primary JEFF-to-Pliron
+/// conversion.
+#[doc(hidden)]
+pub fn deserialize_model_from_file(path: impl AsRef<Path>) -> JeffResult<JeffModule> {
     let path = path.as_ref();
     let bytes = fs::read(path).map_err(|error| JeffPlironError::ReadFileFailed {
         path: path.to_path_buf(),
         reason: error.to_string(),
     })?;
-    deserialize_from_bytes(&bytes)
+    deserialize_model_from_bytes(&bytes)
 }
 
-/// Read and import a JEFF binary buffer.
-pub fn deserialize_from_bytes(bytes: &[u8]) -> JeffResult<JeffModule> {
+/// Read a JEFF binary buffer into the transitional helper model.
+///
+/// Use [`crate::deserialize_from_bytes`] for the primary JEFF-to-Pliron
+/// conversion.
+#[doc(hidden)]
+pub fn deserialize_model_from_bytes(bytes: &[u8]) -> JeffResult<JeffModule> {
     let mut slice = bytes;
     let message = capnp::serialize::read_message_from_flat_slice(
         &mut slice,

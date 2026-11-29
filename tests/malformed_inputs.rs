@@ -1,4 +1,4 @@
-use jeff_pliron::deserialize_to_pliron_bytes;
+use jeff_pliron::deserialize_from_bytes;
 use pliron::context::Context;
 
 type Mutation = (&'static str, fn(&mut jeff::jeff_capnp::module::Builder<'_>));
@@ -42,7 +42,7 @@ fn mutate_fixture(
 fn assert_malformed_without_panic(name: &str, bytes: &[u8]) {
     let result = std::panic::catch_unwind(|| {
         let mut ctx = Context::new();
-        deserialize_to_pliron_bytes(&mut ctx, bytes)
+        deserialize_from_bytes(&mut ctx, bytes)
     });
     assert!(result.is_ok(), "{name} panicked");
     assert!(
@@ -295,7 +295,7 @@ fn every_truncation_returns_an_error_without_panicking() {
     for len in 0..bytes.len() {
         let mut ctx = Context::new();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            deserialize_to_pliron_bytes(&mut ctx, &bytes[..len])
+            deserialize_from_bytes(&mut ctx, &bytes[..len])
         }));
         assert!(result.is_ok(), "truncation at byte {len} panicked");
         assert!(
@@ -315,7 +315,7 @@ fn deterministic_byte_mutations_never_panic() {
             mutated[offset] ^= mask;
             let result = std::panic::catch_unwind(|| {
                 let mut ctx = Context::new();
-                deserialize_to_pliron_bytes(&mut ctx, &mutated)
+                deserialize_from_bytes(&mut ctx, &mutated)
             });
             assert!(
                 result.is_ok(),

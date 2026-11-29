@@ -2,9 +2,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 use jeff::reader::ReadJeff;
-use jeff_pliron::{
-    deserialize_to_pliron_bytes, deserialize_to_pliron_file, serialize_pliron_to_bytes,
-};
+use jeff_pliron::{deserialize_from_bytes, deserialize_from_file, serialize_to_bytes};
 use pliron::{context::Context, op::Op, operation::verify_operation, printable::Printable};
 
 #[test]
@@ -23,14 +21,14 @@ fn example_module_round_trips_through_pliron_ir() {
     );
 
     let mut byte_ctx = Context::new();
-    let from_bytes = deserialize_to_pliron_bytes(&mut byte_ctx, &bytes)
-        .expect("module should import from bytes");
+    let from_bytes =
+        deserialize_from_bytes(&mut byte_ctx, &bytes).expect("module should import from bytes");
     verify_operation(from_bytes.get_operation(), &byte_ctx)
         .expect("byte import should return verified Pliron IR");
 
     let mut file_ctx = Context::new();
     let from_file =
-        deserialize_to_pliron_file(&mut file_ctx, fixture).expect("module should import from file");
+        deserialize_from_file(&mut file_ctx, fixture).expect("module should import from file");
     verify_operation(from_file.get_operation(), &file_ctx)
         .expect("file import should return verified Pliron IR");
     assert_eq!(
@@ -47,8 +45,7 @@ fn example_module_round_trips_through_pliron_ir() {
         "file and byte conversion should agree"
     );
 
-    let exported =
-        serialize_pliron_to_bytes(&byte_ctx, &from_bytes).expect("Pliron IR should export");
+    let exported = serialize_to_bytes(&byte_ctx, &from_bytes).expect("Pliron IR should export");
     let upstream = jeff::Jeff::read(exported.as_slice()).expect("upstream should read export");
     assert!(
         upstream.module().functions().next().is_some(),
@@ -56,7 +53,7 @@ fn example_module_round_trips_through_pliron_ir() {
     );
 
     let mut roundtrip_ctx = Context::new();
-    let roundtrip = deserialize_to_pliron_bytes(&mut roundtrip_ctx, &exported)
+    let roundtrip = deserialize_from_bytes(&mut roundtrip_ctx, &exported)
         .expect("export should import back into Pliron");
     verify_operation(roundtrip.get_operation(), &roundtrip_ctx)
         .expect("round-tripped Pliron IR should verify");

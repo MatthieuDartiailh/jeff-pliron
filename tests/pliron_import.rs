@@ -4,7 +4,7 @@ use jeff_pliron::{
     FuncDefOp, GateMetadata, IntAddOp, IntConstOp, JeffFloatConstant, JeffFunction,
     JeffFunctionKind, JeffIntegerConstant, JeffModule, JeffOp, JeffOpKind, JeffOpPayload,
     JeffPlironError, JeffRegion, JeffType, JeffValue, JeffValueTable, StringTable,
-    deserialize_to_pliron_bytes, deserialize_to_pliron_file,
+    deserialize_from_bytes, deserialize_from_file,
 };
 use pliron::{
     attribute::Attribute,
@@ -53,7 +53,7 @@ fn pinned_fixture_imports_into_verified_pliron_ir() {
     );
     let bytes = std::fs::read(fixture).expect("fixture bytes");
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("fixture should import");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("fixture should import");
 
     verify_operation(module.get_operation(), &ctx).expect("imported module should verify");
     let strings = attribute::<VecAttr>(module.get_operation(), &ctx, ATTR_MODULE_STRINGS);
@@ -91,9 +91,8 @@ fn file_and_byte_imports_agree_on_pliron_structure() {
     let bytes = std::fs::read(fixture).expect("fixture bytes");
     let mut from_bytes_ctx = Context::new();
     let mut from_file_ctx = Context::new();
-    let from_bytes =
-        deserialize_to_pliron_bytes(&mut from_bytes_ctx, &bytes).expect("bytes import");
-    let from_file = deserialize_to_pliron_file(&mut from_file_ctx, fixture).expect("file import");
+    let from_bytes = deserialize_from_bytes(&mut from_bytes_ctx, &bytes).expect("bytes import");
+    let from_file = deserialize_from_file(&mut from_file_ctx, fixture).expect("file import");
     assert_eq!(
         module_functions(&from_bytes, &from_bytes_ctx).len(),
         module_functions(&from_file, &from_file_ctx).len()
@@ -119,7 +118,7 @@ fn imported_operations_retain_exact_jeff_ids_and_region_boundaries() {
         "/tests/fixtures/catalyst_tket_opt.jeff"
     );
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_file(&mut ctx, fixture).expect("fixture should import");
+    let module = deserialize_from_file(&mut ctx, fixture).expect("fixture should import");
     let functions = module_functions(&module, &ctx);
     let definition = functions
         .into_iter()
@@ -165,7 +164,7 @@ fn importer_rejects_trailing_data() {
     let mut bytes = std::fs::read(fixture).expect("fixture bytes");
     bytes.push(0);
     let mut ctx = Context::new();
-    assert!(deserialize_to_pliron_bytes(&mut ctx, &bytes).is_err());
+    assert!(deserialize_from_bytes(&mut ctx, &bytes).is_err());
 }
 
 fn minimal_raw_message(
@@ -208,7 +207,7 @@ fn importer_preserves_duplicate_strings_and_ordered_opaque_metadata() {
     });
 
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("raw fixture import");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("raw fixture import");
     let strings = attribute::<VecAttr>(module.get_operation(), &ctx, ATTR_MODULE_STRINGS);
     assert_eq!(strings.0.len(), 3);
     for value in &strings.0 {
@@ -285,9 +284,9 @@ fn importer_topologically_orders_wire_operations_and_preserves_shared_ssa() {
         entrypoint: Some(0),
         ..JeffModule::default()
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).expect("serialize unordered JEFF");
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).expect("serialize unordered JEFF");
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("import unordered JEFF");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("import unordered JEFF");
     let function = module_functions(&module, &ctx)[0];
     let operations: Vec<_> = function
         .deref(&ctx)
@@ -346,10 +345,10 @@ fn importer_rejects_call_signature_mismatch_before_ir_construction() {
         entrypoint: Some(0),
         ..JeffModule::default()
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).expect("serialize call mismatch");
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).expect("serialize call mismatch");
     let mut ctx = Context::new();
     assert!(matches!(
-        deserialize_to_pliron_bytes(&mut ctx, &bytes),
+        deserialize_from_bytes(&mut ctx, &bytes),
         Err(JeffPlironError::PlironConversionFailed { .. })
     ));
 }
@@ -363,7 +362,7 @@ fn importer_rejects_unsupported_schema_version() {
     });
     let mut ctx = Context::new();
     assert!(matches!(
-        deserialize_to_pliron_bytes(&mut ctx, &bytes),
+        deserialize_from_bytes(&mut ctx, &bytes),
         Err(JeffPlironError::UnsupportedJeffForPliron(_))
     ));
 }
@@ -396,9 +395,9 @@ fn importer_preserves_float_constant_nan_payload_bits() {
         entrypoint: Some(0),
         ..JeffModule::default()
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).expect("serialize NaN");
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).expect("serialize NaN");
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("import NaN");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("import NaN");
     let operation = module_functions(&module, &ctx)[0]
         .deref(&ctx)
         .get_region(0)
@@ -455,9 +454,9 @@ fn importer_preserves_raw_gate_power_before_upstream_normalization() {
         entrypoint: Some(0),
         ..JeffModule::default()
     };
-    let bytes = jeff_pliron::serialize_to_bytes(&module).expect("serialize raw gate power");
+    let bytes = jeff_pliron::serialize_model_to_bytes(&module).expect("serialize raw gate power");
     let mut ctx = Context::new();
-    let module = deserialize_to_pliron_bytes(&mut ctx, &bytes).expect("import raw gate power");
+    let module = deserialize_from_bytes(&mut ctx, &bytes).expect("import raw gate power");
     let operation = module_functions(&module, &ctx)[0]
         .deref(&ctx)
         .get_region(0)

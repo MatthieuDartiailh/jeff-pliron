@@ -1,7 +1,7 @@
 //! Bidirectional JEFF 0.3.x and Pliron IR conversion.
 //!
 //! The conversion contract is defined in the repository README. The primary
-//! entry points must convert between JEFF binaries and verified
+//! `serialize_to_*` and `deserialize_from_*` entry points convert between JEFF binaries and verified
 //! [`pliron::builtin::ops::ModuleOp`] values in a caller-owned
 //! [`pliron::context::Context`].
 //!
@@ -26,11 +26,11 @@ mod serialization;
 mod types;
 
 pub use attributes::{GateMetadata, JeffMeta, JeffMetaPayload, JeffMetaValue, StringTable};
-pub use deserialization::{deserialize_from_bytes, deserialize_from_file};
+pub use deserialization::{deserialize_model_from_bytes, deserialize_model_from_file};
 pub use dialect::{JEFF_DIALECT_NAME, jeff_dialect_name, register_jeff_dialect};
 pub use error::{JeffPlironError, JeffResult};
-pub use export_pliron::{serialize_pliron_to_bytes, serialize_pliron_to_file};
-pub use import_pliron::{deserialize_to_pliron_bytes, deserialize_to_pliron_file};
+pub use export_pliron::{serialize_to_bytes, serialize_to_file};
+pub use import_pliron::{deserialize_from_bytes, deserialize_from_file};
 pub use mapping::{
     CANONICAL_OPERATION_KINDS, JEFF_SCHEMA_MAPPINGS, JeffPayloadMapping, JeffSchemaMapping,
     OperationFamily, OperationMapping, RegionMapping, jeff_operation_mapping,
@@ -67,7 +67,7 @@ pub use pliron_ops::{
     QuregInsertIndexOp, QuregInsertSliceOp, QuregJoinOp, QuregLengthOp, QuregSplitOp, R1Op, RxOp,
     RyOp, RzOp, SOp, ScfForOp, ScfSwitchOp, ScfWhileOp, SwapOp, TOp, UOp, XOp, YOp, YieldOp, ZOp,
 };
-pub use serialization::{serialize_to_bytes, serialize_to_file};
+pub use serialization::{serialize_model_to_bytes, serialize_model_to_file};
 pub use types::{
     FloatArrayType, FloatPrecision, FloatType, IntArrayType, IntType, JeffType, QubitType,
     QuregType, is_valid_float_width, is_valid_int_width,
