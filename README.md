@@ -211,6 +211,21 @@ layout when two layouts encode the same validated JEFF graph. Semantic/raw
 schema equality is required; deterministic output is required for repeated
 export of the same verified Pliron module.
 
+The fidelity test oracle is intentionally split by boundary:
+
+- `example_round_trip.rs` exercises only the real converter: JEFF bytes/file to
+  verified Pliron IR, Pliron to JEFF, upstream reading, and conversion back.
+- `pliron_export.rs` compares raw JEFF snapshots, including original string
+  indices and ordering, every operation union and payload, source/target IDs,
+  nested regions, and canonicalized opaque metadata bytes. It also contains a
+  matrix covering every canonical JEFF operation and all SCF variants.
+- JEFF operation-list order is normalized before semantic comparison because
+  the schema declares that operation order is not significant. Value identity,
+  dependencies, metadata order, and all payload fields are not normalized.
+- Tests for the older public `JeffModule` codec remain separate in
+  `semantic_bridge.rs`; its helper-only defaults and non-wire names are not
+  valid fidelity expectations for the Pliron converter.
+
 ### Validation and errors
 
 Import validation covers the raw schema before upstream reader conversion:

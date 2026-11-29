@@ -32,8 +32,8 @@ pub use error::{JeffPlironError, JeffResult};
 pub use export_pliron::{serialize_pliron_to_bytes, serialize_pliron_to_file};
 pub use import_pliron::{deserialize_to_pliron_bytes, deserialize_to_pliron_file};
 pub use mapping::{
-    JEFF_SCHEMA_MAPPINGS, JeffPayloadMapping, JeffSchemaMapping, OperationFamily, OperationMapping,
-    RegionMapping, jeff_operation_mapping,
+    CANONICAL_OPERATION_KINDS, JEFF_SCHEMA_MAPPINGS, JeffPayloadMapping, JeffSchemaMapping,
+    OperationFamily, OperationMapping, RegionMapping, jeff_operation_mapping,
 };
 pub use ops::{
     JeffFloatArrayConstant, JeffFloatConstant, JeffFunction, JeffFunctionId, JeffFunctionKind,
