@@ -1763,4 +1763,20 @@ mod tests {
         set_attr(&function, &ctx, ATTR_VALUE_TYPES, VecAttr::new(vec![]));
         assert!(function.verify(&ctx).is_ok());
     }
+
+    #[test]
+    fn every_canonical_operation_rejects_wrong_arity_or_payload() {
+        let mut ctx = Context::new();
+        for kind in crate::mapping::CANONICAL_OPERATION_KINDS {
+            let operation = new_operation(&mut ctx, *kind, vec![], vec![], 0);
+            let operation =
+                operation.expect("canonical kind must have a concrete Pliron operation");
+            let verified = Operation::get_op_dyn(operation, &ctx).verify(&ctx);
+            assert!(
+                verified.is_err(),
+                "{:?} unexpectedly accepted an empty untyped Pliron operation",
+                kind
+            );
+        }
+    }
 }

@@ -225,6 +225,14 @@ The fidelity test oracle is intentionally split by boundary:
 - Tests for the older public `JeffModule` codec remain separate in
   `semantic_bridge.rs`; its helper-only defaults and non-wire names are not
   valid fidelity expectations for the Pliron converter.
+- `malformed_inputs.rs` rejects every fixture truncation, module/function/value
+  index mutations, invalid type domains, malformed/custom/PPR payloads,
+  cross-family instruction unions, out-of-range calls, and deterministic byte
+  mutations. Every case is wrapped with a panic guard and must return an
+  explicit error.
+- The operation verifier matrix requires every canonical Pliron operation to
+  reject an empty, untyped, payload-less instance in addition to the positive
+  round-trip matrix.
 
 ### Validation and errors
 
