@@ -153,6 +153,7 @@ pub fn serialize_jeff_module(module: &JeffModule) -> JeffResult<Vec<u8>> {
 pub fn serialize_to_bytes(module: &JeffModule) -> JeffResult<Vec<u8>> {
     module.validate()?;
     let mut strings = collect_strings(module);
+    validate_final_string_table(&strings)?;
 
     let mut message = capnp::message::Builder::new_default();
     let mut root = message.init_root::<jeff::jeff_capnp::module::Builder>();
@@ -248,6 +249,49 @@ fn collect_strings(module: &JeffModule) -> StringTable {
     strings
 }
 
+fn validate_final_string_table(strings: &StringTable) -> JeffResult<()> {
+    if strings.entries.len() > u16::MAX as usize {
+        return Err(JeffPlironError::InvalidRepresentability(
+            "JEFF final string table".to_string(),
+            format!(
+                "{} entries exceed JEFF's {} entry limit",
+                strings.entries.len(),
+                u16::MAX
+            ),
+        ));
+    }
+    for (index, value) in strings.entries.iter().enumerate() {
+        if value.len() > u32::MAX as usize {
+            return Err(JeffPlironError::InvalidRepresentability(
+                "JEFF string entry".to_string(),
+                format!(
+                    "string table entry {index} has {} bytes and exceeds u32",
+                    value.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn lookup_string_id(strings: &StringTable, value: &str) -> JeffResult<u16> {
+    let index = strings
+        .entries
+        .iter()
+        .position(|entry| entry == value)
+        .ok_or_else(|| {
+            JeffPlironError::SerializationFailed(format!(
+                "collected string table does not contain {value:?}"
+            ))
+        })?;
+    u16::try_from(index).map_err(|_| {
+        JeffPlironError::InvalidRepresentability(
+            "JEFF string table index".to_string(),
+            format!("{index} cannot be represented by u16"),
+        )
+    })
+}
+
 fn collect_region_strings(strings: &mut StringTable, region: &JeffRegion) {
     collect_metadata_strings(strings, &region.metadata, &region.metadata_payload);
     for op in &region.ops {
@@ -314,7 +358,7 @@ fn build_metadata_list(
 
     for (index, (name, value)) in entries.iter().enumerate() {
         let mut entry = list.reborrow().get(index as u32);
-        entry.set_name(strings.intern(name.clone()) as u16);
+        entry.set_name(lookup_string_id(strings, name)?);
         if let Some(value) = value {
             build_meta_value(entry.reborrow().init_value(), value)?;
         }
@@ -328,7 +372,13 @@ fn build_meta_value(
 ) -> JeffResult<()> {
     match value {
         JeffMetaValue::Text(text) => {
-            let mut builder = pointer.initn_as::<capnp::text::Builder>(text.len() as u32);
+            let text_len = u32::try_from(text.len()).map_err(|_| {
+                JeffPlironError::InvalidRepresentability(
+                    "JEFF metadata text payload".to_string(),
+                    format!("{} bytes exceed u32", text.len()),
+                )
+            })?;
+            let mut builder = pointer.initn_as::<capnp::text::Builder>(text_len);
             builder.push_str(text);
         }
         JeffMetaValue::Bool(_)
@@ -338,7 +388,13 @@ fn build_meta_value(
         | JeffMetaValue::F64(_)
         | JeffMetaValue::Bytes(_) => {
             if let Some(encoded) = crate::attributes::encode_tagged_metadata(value) {
-                let builder = pointer.initn_as::<capnp::data::Builder>(encoded.len() as u32);
+                let encoded_len = u32::try_from(encoded.len()).map_err(|_| {
+                    JeffPlironError::InvalidRepresentability(
+                        "JEFF metadata binary payload".to_string(),
+                        format!("{} bytes exceed u32", encoded.len()),
+                    )
+                })?;
+                let builder = pointer.initn_as::<capnp::data::Builder>(encoded_len);
                 builder.copy_from_slice(&encoded);
             } else {
                 return Err(JeffPlironError::InvalidMetadataPayload {
@@ -388,7 +444,7 @@ fn build_function(
         .name
         .clone()
         .unwrap_or_else(|| format!("func{function_index}"));
-    raw_function.set_name(strings.intern(name) as u16);
+    raw_function.set_name(lookup_string_id(strings, &name)?);
     let entries = merged_metadata_entries(&function.metadata, &function.metadata_payload);
     build_metadata_list(
         raw_function.reborrow().init_metadata(entries.len() as u32),
@@ -818,7 +874,7 @@ fn build_gate(
                     })?
                     .unwrap_or(0);
                 let mut custom = gate.init_custom();
-                custom.set_name(strings.intern(name) as u16);
+                custom.set_name(lookup_string_id(strings, &name)?);
                 custom.set_num_qubits(num_qubits);
                 custom.set_num_params(num_params);
             }

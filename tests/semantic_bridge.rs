@@ -1097,6 +1097,43 @@ fn value_serialization_keeps_semantics() {
 }
 
 #[test]
+fn final_string_table_rejects_synthetic_entries_crossing_u16_limit() {
+    let mut strings = StringTable::new();
+    for index in 0..u16::MAX as usize - 1 {
+        strings.intern(format!("seed-{index}"));
+    }
+
+    let module = JeffModule {
+        name: Some("string_overflow".to_string()),
+        strings,
+        functions: vec![JeffFunction {
+            name: Some("synthetic-function-name".to_string()),
+            kind: Some(JeffFunctionKind::Declaration),
+            values: Default::default(),
+            arguments: vec![],
+            results: vec![],
+            regions: vec![],
+            metadata: vec![JeffMeta {
+                name: "synthetic.metadata.name".to_string(),
+                value: "value".to_string(),
+            }],
+            metadata_payload: vec![],
+        }],
+        metadata: vec![],
+        metadata_payload: vec![],
+        version: Some(semver::Version::new(0, 3, 1)),
+        entrypoint: Some(0),
+        tool: None,
+        tool_version: None,
+    };
+
+    assert!(matches!(
+        jeff_pliron::serialize_to_bytes(&module),
+        Err(JeffPlironError::InvalidRepresentability(_, _))
+    ));
+}
+
+#[test]
 fn module_serialization_is_stable() {
     let mut strings = StringTable::new();
     strings.intern("alpha");
