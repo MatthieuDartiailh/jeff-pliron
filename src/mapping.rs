@@ -627,9 +627,15 @@ pub const JEFF_SCHEMA_MAPPINGS: &[JeffSchemaMapping] = &[
     },
     JeffSchemaMapping {
         jeff: "region.sources / region.targets",
-        pliron: "block arguments / region results",
-        representation: "actual SSA handles at the region boundary",
+        pliron: "block arguments / jeff.yield operands",
+        representation: "actual SSA handles at the region boundary plus source/target ID attributes",
         invariant: "ordered types and JEFF value identities match both boundaries",
+    },
+    JeffSchemaMapping {
+        jeff: "region termination",
+        pliron: "jeff.yield",
+        representation: "Pliron terminator carrying the JEFF target values in order",
+        invariant: "yield is structural Pliron IR and never becomes a JEFF operation",
     },
     JeffSchemaMapping {
         jeff: "type.qubit",

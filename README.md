@@ -62,6 +62,27 @@ The current signatures may temporarily expose the scaffold semantic model while
 the converter is implemented. They are not evidence that the JEFF-to-Pliron
 contract has been met.
 
+The JEFF-to-Pliron half is now available through the explicit transitional
+entry points:
+
+```rust,ignore
+use pliron::context::Context;
+
+let mut ctx = Context::new();
+let module = jeff_pliron::deserialize_to_pliron_file(&mut ctx, "program.jeff")?;
+# Ok::<(), jeff_pliron::JeffPlironError>(())
+```
+
+`deserialize_to_pliron_bytes` and `deserialize_to_pliron_file` parse and
+validate raw JEFF, construct concrete JEFF dialect operations in the supplied
+context, preserve original IDs/metadata/string-table structure in typed
+attributes, add structural `jeff.yield` terminators for JEFF region targets,
+and run Pliron verification before returning the `ModuleOp`.
+
+The old model-based `deserialize_from_*` functions remain temporarily available
+to support the existing binary codec while Pliron-to-JEFF export is implemented
+in the next step. They are not aliases for the Pliron importer.
+
 ### Context and dialect ownership
 
 The caller owns the Pliron `Context`.
@@ -151,7 +172,9 @@ A supported JEFF message must preserve all schema semantics:
 - module function order, entrypoint, version, tool, and tool version;
 - function kind, name, signature, body presence, and symbol target;
 - ordered value tables and every input/output/region/value ID;
-- SSA sharing, repeated uses, operation order, and nested region boundaries;
+- SSA sharing, repeated uses, dependency order, and nested region boundaries.
+  JEFF operation-list order is not itself semantic; import deterministically
+  topologically orders operations while preserving their IDs and payloads;
 - exact operation union and payload;
 - integer width, signedness, float precision, and constant bit patterns,
   including all NaN payload bits;
@@ -236,8 +259,9 @@ evidence for either direction.
 - `src/attributes.rs` - metadata and typed payload helpers
 - `src/serialization.rs` - Pliron-to-JEFF conversion entry point and wire
   serialization helpers
-- `src/deserialization.rs` - JEFF wire validation and JEFF-to-Pliron conversion
-  entry point
+- `src/deserialization.rs` - raw JEFF validation and legacy semantic-model
+  codec entry point
+- `src/import_pliron.rs` - validated JEFF-to-Pliron IR construction
 - `src/error.rs` - conversion and I/O error types
 - `tests/` - import/export, raw-fidelity, malformed-input, and Pliron
   integration tests

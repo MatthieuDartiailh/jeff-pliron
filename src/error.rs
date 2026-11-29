@@ -52,6 +52,12 @@ pub enum JeffPlironError {
     },
     #[error("JEFF representability error in {0}: {1}")]
     InvalidRepresentability(String, String),
+    #[error("unsupported JEFF input for Pliron conversion: {0}")]
+    UnsupportedJeffForPliron(String),
+    #[error("failed to construct Pliron IR from JEFF at {context}: {reason}")]
+    PlironConversionFailed { context: String, reason: String },
+    #[error("constructed Pliron IR failed verification: {0}")]
+    PlironVerificationFailed(String),
     #[error("malformed JEFF at {context}: {reason}")]
     MalformedJeff { context: String, reason: String },
     #[error("failed to read JEFF file {path}: {reason}")]

@@ -1,20 +1,25 @@
 use pliron::{
     attribute::Attribute,
+    builtin::op_interfaces::{
+        IsTerminatorInterface, IsolatedFromAboveInterface, NOpdsInterface, NResultsInterface,
+        OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface,
+    },
     builtin::{
         attributes::{
-            BoolAttr, FPDoubleAttr, FPSingleAttr, IdentifierAttr, IntegerAttr, StringAttr,
-            TypeAttr, VecAttr,
+            BoolAttr, FPDoubleAttr, FPSingleAttr, IntegerAttr, StringAttr, TypeAttr, VecAttr,
         },
+        type_interfaces::FunctionTypeInterface,
         types::FunctionType,
     },
     common_traits::Verify,
-    context::Context,
+    context::{Context, Ptr},
     derive::pliron_op,
     identifier::Identifier,
+    linked_list::ContainsLinkedList,
     op::Op,
     operation::Operation,
     result::Result,
-    r#type::TypeHandle,
+    r#type::{TypeHandle, Typed},
     value::Value,
     verify_err,
 };
@@ -41,6 +46,82 @@ pub const ATTR_SWITCH_BRANCHES: &str = "jeff_scf_switch_branches";
 pub const ATTR_SWITCH_DEFAULT: &str = "jeff_scf_switch_has_default";
 pub const ATTR_FUNCTION_TYPE: &str = "jeff_function_type";
 pub const ATTR_FUNCTION_NAME: &str = "jeff_function_name";
+pub const ATTR_FUNCTION_ID: &str = "jeff_function_id";
+pub const ATTR_INPUT_IDS: &str = "jeff_input_ids";
+pub const ATTR_OUTPUT_IDS: &str = "jeff_output_ids";
+pub const ATTR_REGION_SOURCE_IDS: &str = "jeff_region_source_ids";
+pub const ATTR_REGION_TARGET_IDS: &str = "jeff_region_target_ids";
+pub const ATTR_VALUE_METADATA: &str = "jeff_value_metadata";
+pub const ATTR_VALUE_TYPES: &str = "jeff_value_types";
+pub const ATTR_DECL_INPUT_METADATA: &str = "jeff_decl_input_metadata";
+pub const ATTR_DECL_OUTPUT_METADATA: &str = "jeff_decl_output_metadata";
+pub const ATTR_MODULE_VERSION_MAJOR: &str = "jeff_module_version_major";
+pub const ATTR_MODULE_VERSION_MINOR: &str = "jeff_module_version_minor";
+pub const ATTR_MODULE_VERSION_PATCH: &str = "jeff_module_version_patch";
+pub const ATTR_MODULE_STRINGS: &str = "jeff_module_strings";
+pub const ATTR_MODULE_ENTRYPOINT: &str = "jeff_module_entrypoint";
+pub const ATTR_MODULE_TOOL: &str = "jeff_module_tool";
+pub const ATTR_MODULE_TOOL_VERSION: &str = "jeff_module_tool_version";
+
+#[pliron_op(
+    name = "jeff.yield",
+    format,
+    interfaces = [IsTerminatorInterface],
+)]
+pub struct YieldOp;
+
+impl YieldOp {
+    pub fn new(ctx: &mut Context, targets: Vec<Value>) -> Self {
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![],
+            targets,
+            vec![],
+            0,
+        );
+        Self { op }
+    }
+}
+
+impl Verify for YieldOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let op = self.get_operation().deref(ctx);
+        if op.get_num_results() != 0 || op.regions().next().is_some() {
+            return verify_err!(op.loc(), "JEFF yield must have no results or regions");
+        }
+        let input_ids = require_attr::<VecAttr>(&op, ATTR_INPUT_IDS)?;
+        if input_ids.0.len() != op.get_num_operands() {
+            return verify_err!(
+                op.loc(),
+                "JEFF yield value IDs do not match its operand count"
+            );
+        }
+        let parent = op
+            .get_parent_block()
+            .ok_or_else(|| pliron::verify_error!(op.loc(), "JEFF yield is not in a block"))?;
+        let target_ids = {
+            let block = parent.deref(ctx);
+            block
+                .attributes
+                .get::<VecAttr>(
+                    &Identifier::try_from(ATTR_REGION_TARGET_IDS)
+                        .expect("valid fixed JEFF attribute key"),
+                )
+                .cloned()
+                .ok_or_else(|| {
+                    pliron::verify_error!(op.loc(), "JEFF yield block has no target IDs")
+                })?
+        };
+        if &target_ids != input_ids {
+            return verify_err!(
+                op.loc(),
+                "JEFF yield IDs do not match the enclosing region targets"
+            );
+        }
+        verify_metadata(&op)
+    }
+}
 
 const PAYLOAD_ATTRIBUTE_KEYS: &[&str] = &[
     ATTR_GATE_CONTROL_QUBITS,
@@ -253,8 +334,8 @@ define_jeff_op!(ScfWhileOp, "jeff.scf_while", ScfWhile);
 define_jeff_op!(FuncCallOp, "jeff.func_call", FuncCall);
 
 macro_rules! define_function_op {
-    ($ty:ident, $name:literal, $regions:literal) => {
-        #[pliron_op(name = $name, format)]
+    ($ty:ident, $name:literal, $regions:literal, [$($interfaces:tt)*]) => {
+        #[pliron_op(name = $name, format, interfaces = [$($interfaces)*])]
         pub struct $ty;
 
         impl $ty {
@@ -289,7 +370,67 @@ macro_rules! define_function_op {
                         "JEFF function signature must be a builtin.function type"
                     );
                 }
-                require_attr::<IdentifierAttr>(&op, ATTR_FUNCTION_NAME)?;
+                require_attr::<StringAttr>(&op, ATTR_FUNCTION_NAME)?;
+                integer_attr_value(&op, ctx, ATTR_FUNCTION_ID, 16)?;
+                if $regions == 0 {
+                    require_attr::<VecAttr>(&op, ATTR_DECL_INPUT_METADATA)?;
+                    require_attr::<VecAttr>(&op, ATTR_DECL_OUTPUT_METADATA)?;
+                } else {
+                    require_attr::<VecAttr>(&op, ATTR_VALUE_METADATA)?;
+                    require_attr::<VecAttr>(&op, ATTR_VALUE_TYPES)?;
+                    let signature_handle = function_type.deref(ctx);
+                    let signature = signature_handle
+                        .downcast_ref::<FunctionType>()
+                        .expect("checked JEFF function signature");
+                    let signature_args = signature.arg_types();
+                    let signature_results = signature.res_types();
+                    let block = op
+                        .get_region(0)
+                        .deref(ctx)
+                        .get_head()
+                        .ok_or_else(|| {
+                            pliron::verify_error!(
+                                op.loc(),
+                                "JEFF function definition body has no block"
+                            )
+                        })?;
+                    let argument_types = block
+                        .deref(ctx)
+                        .arguments()
+                        .map(|value| value.get_type(ctx))
+                        .collect::<Vec<_>>();
+                    if argument_types != signature_args {
+                        return verify_err!(
+                            op.loc(),
+                            "JEFF function block arguments do not match its signature"
+                        );
+                    }
+                    let yield_op = block
+                        .deref(ctx)
+                        .get_tail()
+                        .ok_or_else(|| {
+                            pliron::verify_error!(
+                                op.loc(),
+                                "JEFF function definition body has no terminator"
+                            )
+                        })?;
+                    if !Operation::is_op::<YieldOp>(yield_op, ctx) {
+                        return verify_err!(
+                            op.loc(),
+                            "JEFF function body does not end in jeff.yield"
+                        );
+                    }
+                    let result_types = yield_op
+                        .deref(ctx)
+                        .operand_types(ctx)
+                        .collect::<Vec<_>>();
+                    if result_types != signature_results {
+                        return verify_err!(
+                            op.loc(),
+                            "JEFF function yield values do not match its signature"
+                        );
+                    }
+                }
                 if op.regions().count() != $regions {
                     return verify_err!(op.loc(), "JEFF function region count is invalid");
                 }
@@ -299,8 +440,166 @@ macro_rules! define_function_op {
     };
 }
 
-define_function_op!(FuncDeclOp, "jeff.func_decl", 0);
-define_function_op!(FuncDefOp, "jeff.func_def", 1);
+define_function_op!(
+    FuncDeclOp,
+    "jeff.func_decl",
+    0,
+    [NOpdsInterface<0>, NResultsInterface<0>, SymbolOpInterface]
+);
+define_function_op!(
+    FuncDefOp,
+    "jeff.func_def",
+    1,
+    [
+        NOpdsInterface<0>,
+        NResultsInterface<0>,
+        OneRegionInterface,
+        SingleBlockRegionInterface,
+        IsolatedFromAboveInterface,
+        SymbolOpInterface
+    ]
+);
+
+pub(crate) fn new_operation(
+    ctx: &mut Context,
+    kind: JeffOpKind,
+    operands: Vec<Value>,
+    result_types: Vec<TypeHandle>,
+    num_regions: usize,
+) -> Option<Ptr<Operation>> {
+    macro_rules! construct {
+        ($($variant:ident => $ty:ident),+ $(,)?) => {
+            match kind {
+                $(JeffOpKind::$variant => {
+                    Some($ty::new(ctx, operands, result_types, num_regions).get_operation())
+                })+
+                JeffOpKind::IntDiv
+                | JeffOpKind::IntCmp
+                | JeffOpKind::FloatCmp => None,
+            }
+        };
+    }
+
+    construct!(
+        QubitAlloc => QubitAllocOp,
+        QubitFree => QubitFreeOp,
+        QubitFreeZero => QubitFreeZeroOp,
+        QubitMeasure => QubitMeasureOp,
+        QubitMeasureNd => QubitMeasureNdOp,
+        QubitReset => QubitResetOp,
+        GPhase => GPhaseOp,
+        I => IOp,
+        X => XOp,
+        Y => YOp,
+        Z => ZOp,
+        S => SOp,
+        T => TOp,
+        R1 => R1Op,
+        Rx => RxOp,
+        Ry => RyOp,
+        Rz => RzOp,
+        H => HOp,
+        U => UOp,
+        Swap => SwapOp,
+        Ppr => PprOp,
+        Custom => CustomOp,
+        QuregAlloc => QuregAllocOp,
+        QuregFree => QuregFreeOp,
+        QuregFreeZero => QuregFreeZeroOp,
+        QuregExtractIndex => QuregExtractIndexOp,
+        QuregInsertIndex => QuregInsertIndexOp,
+        QuregExtractSlice => QuregExtractSliceOp,
+        QuregInsertSlice => QuregInsertSliceOp,
+        QuregLength => QuregLengthOp,
+        QuregSplit => QuregSplitOp,
+        QuregJoin => QuregJoinOp,
+        QuregCreate => QuregCreateOp,
+        IntConst => IntConstOp,
+        IntAdd => IntAddOp,
+        IntSub => IntSubOp,
+        IntMul => IntMulOp,
+        IntDivS => IntDivSOp,
+        IntDivU => IntDivUOp,
+        IntPow => IntPowOp,
+        IntNot => IntNotOp,
+        IntMinS => IntMinSOp,
+        IntMinU => IntMinUOp,
+        IntMaxS => IntMaxSOp,
+        IntMaxU => IntMaxUOp,
+        IntEq => IntEqOp,
+        IntLtS => IntLtSOp,
+        IntLteS => IntLteSOp,
+        IntLtU => IntLtUOp,
+        IntLteU => IntLteUOp,
+        IntAbs => IntAbsOp,
+        IntRemS => IntRemSOp,
+        IntRemU => IntRemUOp,
+        IntShl => IntShlOp,
+        IntShr => IntShrOp,
+        IntExtS => IntExtSOp,
+        IntExtU => IntExtUOp,
+        IntTrunc => IntTruncOp,
+        IntToFloatS => IntToFloatSOp,
+        IntToFloatU => IntToFloatUOp,
+        IntArrayConst => IntArrayConstOp,
+        IntArrayZero => IntArrayZeroOp,
+        IntArrayGetIndex => IntArrayGetIndexOp,
+        IntArraySetIndex => IntArraySetIndexOp,
+        IntArrayLength => IntArrayLengthOp,
+        IntArrayCreate => IntArrayCreateOp,
+        IntBitAnd => IntBitAndOp,
+        IntBitOr => IntBitOrOp,
+        IntBitXor => IntBitXorOp,
+        IntSelect => IntSelectOp,
+        FloatConst => FloatConstOp,
+        FloatAdd => FloatAddOp,
+        FloatSub => FloatSubOp,
+        FloatMul => FloatMulOp,
+        FloatDiv => FloatDivOp,
+        FloatPow => FloatPowOp,
+        FloatEq => FloatEqOp,
+        FloatLt => FloatLtOp,
+        FloatLte => FloatLteOp,
+        FloatSqrt => FloatSqrtOp,
+        FloatAbs => FloatAbsOp,
+        FloatCeil => FloatCeilOp,
+        FloatFloor => FloatFloorOp,
+        FloatIsNan => FloatIsNanOp,
+        FloatIsInf => FloatIsInfOp,
+        FloatExp => FloatExpOp,
+        FloatLog => FloatLogOp,
+        FloatSin => FloatSinOp,
+        FloatCos => FloatCosOp,
+        FloatTan => FloatTanOp,
+        FloatAsin => FloatAsinOp,
+        FloatAcos => FloatAcosOp,
+        FloatAtan => FloatAtanOp,
+        FloatAtan2 => FloatAtan2Op,
+        FloatSinh => FloatSinhOp,
+        FloatCosh => FloatCoshOp,
+        FloatTanh => FloatTanhOp,
+        FloatAsinh => FloatAsinhOp,
+        FloatAcosh => FloatAcoshOp,
+        FloatAtanh => FloatAtanhOp,
+        FloatMax => FloatMaxOp,
+        FloatMin => FloatMinOp,
+        FloatSelect => FloatSelectOp,
+        FloatExt => FloatExtOp,
+        FloatTrunc => FloatTruncOp,
+        FloatToSInt => FloatToSIntOp,
+        FloatToUInt => FloatToUIntOp,
+        FloatArrayConst => FloatArrayConstOp,
+        FloatArrayZero => FloatArrayZeroOp,
+        FloatArrayGetIndex => FloatArrayGetIndexOp,
+        FloatArraySetIndex => FloatArraySetIndexOp,
+        FloatArrayLength => FloatArrayLengthOp,
+        FloatArrayCreate => FloatArrayCreateOp,
+        ScfSwitch => ScfSwitchOp,
+        ScfFor => ScfForOp,
+        ScfWhile => ScfWhileOp,
+        FuncCall => FuncCallOp,
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
@@ -1206,6 +1505,7 @@ pub(crate) fn register_all_jeff_ops(ctx: &mut Context) -> usize {
         FloatToUIntOp, FloatArrayConstOp, FloatArrayZeroOp, FloatArrayGetIndexOp,
         FloatArraySetIndexOp, FloatArrayLengthOp, FloatArrayCreateOp,
         ScfSwitchOp, ScfForOp, ScfWhileOp, FuncCallOp, FuncDeclOp, FuncDefOp,
+        YieldOp,
     )
 }
 
@@ -1213,10 +1513,9 @@ pub(crate) fn register_all_jeff_ops(ctx: &mut Context) -> usize {
 mod tests {
     use pliron::{
         attribute::Attribute,
+        basic_block::BasicBlock,
         builtin::{
-            attributes::{
-                BoolAttr, FPSingleAttr, IdentifierAttr, IntegerAttr, StringAttr, TypeAttr,
-            },
+            attributes::{BoolAttr, FPSingleAttr, IntegerAttr, StringAttr, TypeAttr},
             types::{FunctionType, IntegerType, Signedness},
         },
         common_traits::Verify,
@@ -1287,8 +1586,8 @@ mod tests {
     fn registration_covers_every_canonical_mapping_and_function_shape() {
         let mut ctx = Context::new();
         let count = register_all_jeff_ops(&mut ctx);
-        assert_eq!(count, 117 + 2);
-        assert_eq!(register_all_jeff_ops(&mut ctx), 117 + 2);
+        assert_eq!(count, 117 + 3);
+        assert_eq!(register_all_jeff_ops(&mut ctx), 117 + 3);
     }
 
     #[test]
@@ -1403,8 +1702,27 @@ mod tests {
         assert!(switch.verify(&ctx).is_err());
 
         let function = FuncDefOp::new(&mut ctx);
+        function.set_symbol_name(
+            &mut ctx,
+            Identifier::try_from("func_0").expect("valid generated symbol"),
+        );
         let qubit_ty = qubit(&ctx);
         let signature = FunctionType::get(&ctx, vec![qubit_ty], vec![]);
+        let body = function.get_operation().deref(&ctx).get_region(0);
+        let block = BasicBlock::new(
+            &mut ctx,
+            Some(Identifier::try_from("entry").unwrap()),
+            vec![qubit_ty],
+        );
+        block.insert_at_front(body, &ctx);
+        block.deref_mut(&ctx).attributes.set(
+            Identifier::try_from(ATTR_REGION_TARGET_IDS).unwrap(),
+            VecAttr::new(vec![]),
+        );
+        let yield_op = YieldOp::new(&mut ctx, vec![]);
+        set_attr(&yield_op, &ctx, ATTR_INPUT_IDS, VecAttr::new(vec![]));
+        set_attr(&yield_op, &ctx, ATTR_OUTPUT_IDS, VecAttr::new(vec![]));
+        yield_op.get_operation().insert_at_back(block, &ctx);
         set_attr(
             &function,
             &ctx,
@@ -1415,8 +1733,12 @@ mod tests {
             &function,
             &ctx,
             ATTR_FUNCTION_NAME,
-            IdentifierAttr::new(Identifier::try_from("main").expect("valid function symbol")),
+            StringAttr::new("main".to_string()),
         );
+        set_attr(&function, &ctx, ATTR_FUNCTION_ID, uint_attr(&ctx, 16, 0));
+        set_attr(&function, &ctx, ATTR_METADATA, VecAttr::new(vec![]));
+        set_attr(&function, &ctx, ATTR_VALUE_METADATA, VecAttr::new(vec![]));
+        set_attr(&function, &ctx, ATTR_VALUE_TYPES, VecAttr::new(vec![]));
         assert!(function.verify(&ctx).is_ok());
     }
 }
